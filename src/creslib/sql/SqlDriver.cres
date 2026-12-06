@@ -1,0 +1,87 @@
+// creslib.sql: Schnittstelle der Treiber (entspricht QSqlDriver und QSqlResult).
+// Ein Treiber verbindet SqlDatabase und SqlQuery mit einem Datenbanksystem. Eigene Treiber
+// erben von SqlDriver und SqlResult und werden mit SqlDatabase::withDriver verwendet.
+package creslib.sql;
+
+// Fähigkeiten eines Treibers wie QSqlDriver::DriverFeature
+export enum SqlFeature {
+    Transactions,
+    QuerySize,
+    Blob,
+    Unicode,
+    PreparedQueries,
+    NamedPlaceholders,
+    PositionalPlaceholders,
+    LastInsertId,
+    MultipleStatements
+}
+
+// welche Tabellen SqlDatabase::tables liefert (QSql::TableType)
+export enum SqlTableType { Tables, Views, SystemTables, AllTables }
+
+// Verbindungsdaten (entspricht setDatabaseName, setHostName, … und setConnectOptions)
+export class SqlConnectOptions {
+public:
+    // Datei, ":memory:" oder URI bei SQLite; Name der Datenbank bei Servern
+    string databaseName;
+    string hostName = "";
+    i32 port = -1;
+    string userName = "";
+    string password = "";
+    // treiberabhängige Optionen, "name=wert;name=wert"
+    string connectOptions = "";
+    bool readOnly = false;
+    // fehlende Datenbank anlegen (SQLite)
+    bool create = true;
+    // so lange auf eine gesperrte Datenbank warten
+    i32 busyTimeoutMillis = 5000;
+
+    constructor(string databaseName) { this.databaseName = databaseName; }
+}
+
+// Ergebnis einer vorbereiteten Anweisung. Positionen zählen ab 0.
+export abstract class SqlResult {
+public:
+    abstract i64 parameterCount();
+    // Position des Parameters mit diesem Namen (mit oder ohne Präfix ':', '@', '$')
+    abstract i64? parameterIndex(string name);
+    abstract void bind(i64 index, SqlValue value) mut;
+    abstract void clearBindings() mut;
+    // führt die Anweisung (erneut) aus; true, wenn sie Zeilen liefern kann
+    abstract bool exec() mut;
+    // nächste Zeile; false am Ende
+    abstract bool fetchNext() mut;
+    abstract i64 columnCount();
+    abstract own SqlField column(i64 index);
+    // Wert der Spalte in der aktuellen Zeile
+    abstract own SqlValue value(i64 index);
+    abstract i64 rowsAffected();
+    abstract own SqlValue lastInsertId();
+    // Anzahl der Zeilen, wenn der Treiber sie kennt (SqlFeature::QuerySize), sonst null
+    abstract i64? size();
+    // gibt Sperren frei; Bindungen bleiben
+    abstract void finish() mut;
+}
+
+export abstract class SqlDriver {
+public:
+    abstract string name();
+    abstract void open(SqlConnectOptions options) mut;
+    abstract void close() mut;
+    abstract bool isOpen();
+    abstract bool hasFeature(SqlFeature feature);
+    abstract own SqlResult prepare(string sql) mut;
+    // führt Anweisungen ohne Ergebnis aus; Anzahl der geänderten Zeilen der letzten
+    abstract i64 exec(string sql) mut;
+    abstract void beginTransaction() mut;
+    abstract void commitTransaction() mut;
+    abstract void rollbackTransaction() mut;
+    abstract bool inTransaction();
+    abstract string[] tables(SqlTableType type) mut;
+    // Spalten einer Tabelle; leer, wenn es sie nicht gibt
+    abstract own SqlRecord record(string table) mut;
+    // Bezeichner in Anführungszeichen, falls nötig
+    abstract string escapeIdentifier(string identifier);
+    // Version des Datenbanksystems bzw. der Client-Bibliothek
+    abstract string version();
+}

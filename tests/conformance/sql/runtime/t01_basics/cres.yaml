@@ -1,0 +1,12 @@
+# Test creslib.sql – Laufzeit.
+# Erwartet: Ausgabe "tables: person\n1 Ada 36 1.7 true\n2 Bob 17 NULL NULL\n3 Cy 52 1.81 false\nadults: Ada, Cy\nrows: 3\nlast id: 3\nupdated: 2\nrecord: id INTEGER pk, name TEXT required, age INTEGER, height REAL, active BOOLEAN\nage>=18 via positional: 2"; Exit-Code 0
+name: app
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+dependencies:
+  - name: creslib.sql
+    path: ../../../../..
+    allowNative: true

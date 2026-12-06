@@ -1,0 +1,140 @@
+// creslib.sql: Beschreibung von Spalten und Zeilen (entspricht QSqlField und QSqlRecord)
+package creslib.sql;
+
+using cres.core.ArgumentException;
+
+export class SqlField {
+public:
+    string name;
+    // Typ nach dem deklarierten Spaltentyp; Null, wenn er unbekannt ist (Ausdrücke)
+    SqlType type;
+    // deklarierter Typ wie in CREATE TABLE ("VARCHAR(20)"), sonst leer
+    string declaredType;
+    // Tabelle der Spalte, wenn bekannt, sonst leer
+    string tableName = "";
+    bool required = false;
+    bool primaryKey = false;
+    bool autoValue = false;
+    // Standardwert als SQL-Text, null wenn es keinen gibt
+    string? defaultValue = null;
+    // Wert in der aktuellen Zeile (SqlQuery::record), sonst NULL
+    SqlValue value;
+
+    constructor(string name, SqlType type, string declaredType) {
+        this.name = name;
+        this.type = type;
+        this.declaredType = declaredType;
+        this.value = SqlValue::ofNull();
+    }
+
+    copy(SqlField other) {
+        name = other.name;
+        type = other.type;
+        declaredType = other.declaredType;
+        tableName = other.tableName;
+        required = other.required;
+        primaryKey = other.primaryKey;
+        autoValue = other.autoValue;
+        defaultValue = other.defaultValue;
+        value = copy(other.value);
+    }
+
+    // Speicherklasse zu einem deklarierten Typ nach den Affinitätsregeln von SQLite
+    static SqlType typeOf(string declared) {
+        string t = declared.toUpper();
+        if (t == "") {
+            return SqlType::Null;
+        }
+        if (t.contains("INT")) {
+            return SqlType::Integer;
+        }
+        if (t.contains("BOOL")) {
+            return SqlType::Boolean;
+        }
+        if (t.contains("CHAR") || t.contains("CLOB") || t.contains("TEXT")) {
+            return SqlType::Text;
+        }
+        if (t.contains("BLOB")) {
+            return SqlType::Blob;
+        }
+        if (t.contains("REAL") || t.contains("FLOA") || t.contains("DOUB")) {
+            return SqlType::Real;
+        }
+        // NUMERIC, DECIMAL, DATE, …: SQLite speichert sie als Zahl, wo es geht
+        return SqlType::Real;
+    }
+}
+
+export class SqlRecord {
+private:
+    SqlField[] fields = [];
+public:
+    constructor() { }
+
+    copy(SqlRecord other) {
+        fields = [];
+        for (i64 i = 0; i < other.fields.length; i++) {
+            fields.push(copy(other.fields[i]));
+        }
+    }
+
+    nodiscard i64 count() { return fields.length; }
+
+    nodiscard bool isEmpty() { return fields.length == 0; }
+
+    void append(own SqlField field) mut { fields.push(field); }
+
+    ref SqlField field(i64 index) { return fields[index]; }
+
+    ref SqlField field(string name) {
+        i64? i = indexOf(name);
+        if (i == null) {
+            throw new ArgumentException("no field named " + name);
+        }
+        return fields[i];
+    }
+
+    nodiscard string fieldName(i64 index) { return fields[index].name; }
+
+    // Position des Felds; Groß- und Kleinschreibung zählt nicht (wie in Qt). null, wenn es fehlt.
+    nodiscard i64? indexOf(string name) {
+        string wanted = name.toLower();
+        for (i64 i = 0; i < fields.length; i++) {
+            if (fields[i].name.toLower() == wanted) {
+                return i;
+            }
+        }
+        return null;
+    }
+
+    nodiscard bool contains(string name) { return indexOf(name) != null; }
+
+    ref SqlValue value(i64 index) { return fields[index].value; }
+
+    ref SqlValue value(string name) {
+        i64? i = indexOf(name);
+        if (i == null) {
+            throw new ArgumentException("no field named " + name);
+        }
+        return fields[i].value;
+    }
+
+    void setValue(i64 index, own SqlValue value) mut { fields[index].value = value; }
+
+    void setValue(string name, own SqlValue value) mut {
+        i64? i = indexOf(name);
+        if (i == null) {
+            throw new ArgumentException("no field named " + name);
+        }
+        fields[i].value = value;
+    }
+
+    // Namen aller Felder in ihrer Reihenfolge
+    nodiscard string[] fieldNames() {
+        string[] names = [];
+        for (i64 i = 0; i < fields.length; i++) {
+            names.push(fields[i].name);
+        }
+        return names;
+    }
+}

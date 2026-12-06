@@ -1,0 +1,235 @@
+// creslib.sql: ein Wert aus einer Datenbank oder für einen Parameter (entspricht QVariant
+// in Qt SQL, beschränkt auf die Typen, die SQL-Datenbanken austauschen).
+package creslib.sql;
+
+using cres.core.FormatException;
+using cres.text.StringBuilder;
+
+// Speicherklasse eines Werts
+export enum SqlType { Null, Boolean, Integer, Real, Text, Blob }
+
+export class SqlValue {
+    import Equatable<SqlValue>;
+private:
+    SqlType kind;
+    i64 intValue = 0;
+    f64 realValue = 0.0;
+    string textValue = "";
+    byte[] blobValue = [];
+
+    constructor(SqlType kind) { this.kind = kind; }
+
+    static byte[] copyBytes(Slice<byte> data) {
+        byte[] out = [];
+        for (i64 i = 0; i < data.length; i++) {
+            out.push(data[i]);
+        }
+        return out;
+    }
+
+    FormatException cannot(string target) {
+        return new FormatException("cannot convert SQL " + SqlValue::typeName(kind) + " to " + target);
+    }
+
+public:
+    copy(SqlValue other) {
+        kind = other.kind;
+        intValue = other.intValue;
+        realValue = other.realValue;
+        textValue = other.textValue;
+        blobValue = SqlValue::copyBytes(other.blobValue);
+    }
+
+    static own SqlValue ofNull() { return new SqlValue(SqlType::Null); }
+
+    static own SqlValue of(bool value) {
+        SqlValue v = new SqlValue(SqlType::Boolean);
+        v.intValue = value ? 1 : 0;
+        return v;
+    }
+
+    static own SqlValue of(i32 value) { return SqlValue::of(cast<i64>(value)); }
+
+    static own SqlValue of(i64 value) {
+        SqlValue v = new SqlValue(SqlType::Integer);
+        v.intValue = value;
+        return v;
+    }
+
+    static own SqlValue of(f64 value) {
+        SqlValue v = new SqlValue(SqlType::Real);
+        v.realValue = value;
+        return v;
+    }
+
+    static own SqlValue of(string value) {
+        SqlValue v = new SqlValue(SqlType::Text);
+        v.textValue = value;
+        return v;
+    }
+
+    // Der Wert bekommt eine eigene Kopie der Bytes.
+    static own SqlValue ofBlob(Slice<byte> value) {
+        SqlValue v = new SqlValue(SqlType::Blob);
+        v.blobValue = SqlValue::copyBytes(value);
+        return v;
+    }
+
+    // Name des Typs wie in Fehlermeldungen ("NULL", "INTEGER", …)
+    static string typeName(SqlType type) {
+        switch (type) {
+            case SqlType::Null: return "NULL";
+            case SqlType::Boolean: return "BOOLEAN";
+            case SqlType::Integer: return "INTEGER";
+            case SqlType::Real: return "REAL";
+            case SqlType::Text: return "TEXT";
+            default: return "BLOB";
+        }
+    }
+
+    nodiscard SqlType type() { return kind; }
+
+    nodiscard bool isNull() { return kind == SqlType::Null; }
+
+    // Ganzzahl; null bei SQL-NULL. REAL wird zur Null hin gerundet, TEXT gelesen;
+    // was sich nicht umwandeln lässt, wirft FormatException.
+    nodiscard i64? toInt() {
+        switch (kind) {
+            case SqlType::Null: return null;
+            case SqlType::Boolean: return intValue;
+            case SqlType::Integer: return intValue;
+            case SqlType::Real:
+                if (realValue != realValue || realValue >= 9223372036854775807.0 || realValue < -9223372036854775808.0) {
+                    throw cannot("INTEGER");
+                }
+                return cast<i64>(realValue);
+            case SqlType::Text:
+                i64? parsed = i64::tryParse(textValue.trim());
+                if (parsed == null) {
+                    throw cannot("INTEGER");
+                }
+                return parsed;
+            default:
+                throw cannot("INTEGER");
+        }
+    }
+
+    // Gleitkommazahl; null bei SQL-NULL
+    nodiscard f64? toReal() {
+        switch (kind) {
+            case SqlType::Null: return null;
+            case SqlType::Boolean: return cast<f64>(intValue);
+            case SqlType::Integer: return cast<f64>(intValue);
+            case SqlType::Real: return realValue;
+            case SqlType::Text:
+                f64? parsed = f64::tryParse(textValue.trim());
+                if (parsed == null) {
+                    throw cannot("REAL");
+                }
+                return parsed;
+            default:
+                throw cannot("REAL");
+        }
+    }
+
+    // Wahrheitswert; null bei SQL-NULL. Zahlen ungleich 0 sind true, Text "true"/"false"/"1"/"0".
+    nodiscard bool? toBool() {
+        switch (kind) {
+            case SqlType::Null: return null;
+            case SqlType::Boolean: return intValue != 0;
+            case SqlType::Integer: return intValue != 0;
+            case SqlType::Real: return realValue != 0.0;
+            case SqlType::Text:
+                string t = textValue.trim().toLower();
+                if (t == "true" || t == "1") {
+                    return true;
+                }
+                if (t == "false" || t == "0") {
+                    return false;
+                }
+                throw cannot("BOOLEAN");
+            default:
+                throw cannot("BOOLEAN");
+        }
+    }
+
+    // Text; null bei SQL-NULL. Zahlen werden geschrieben, ein BLOB als UTF-8 gelesen.
+    nodiscard string? toText() {
+        switch (kind) {
+            case SqlType::Null: return null;
+            case SqlType::Boolean: return intValue != 0 ? "true" : "false";
+            case SqlType::Integer: return intValue.toString();
+            case SqlType::Real: return realValue.toString();
+            case SqlType::Text: return textValue;
+            default: return string::fromUtf8(blobValue);
+        }
+    }
+
+    // Bytes als eigene Kopie; null bei SQL-NULL. TEXT liefert seine UTF-8-Bytes.
+    nodiscard own byte[]? toBlob() {
+        switch (kind) {
+            case SqlType::Null: return null;
+            case SqlType::Text: return textValue.bytes();
+            case SqlType::Blob: return SqlValue::copyBytes(blobValue);
+            default: throw cannot("BLOB");
+        }
+    }
+
+    // Lesbare Form: NULL, Zahlen, Text in Anführungszeichen, BLOB als x'0aff'
+    nodiscard string toString() {
+        switch (kind) {
+            case SqlType::Null: return "NULL";
+            case SqlType::Boolean: return intValue != 0 ? "true" : "false";
+            case SqlType::Integer: return intValue.toString();
+            case SqlType::Real: return realValue.toString();
+            case SqlType::Text: return "'" + textValue.replace("'", "''") + "'";
+            default:
+                StringBuilder sb = new StringBuilder();
+                string hex = "0123456789abcdef";
+                sb.append("x'");
+                for (i64 i = 0; i < blobValue.length; i++) {
+                    i64 b = cast<i64>(cast<ui8>(blobValue[i]));
+                    sb.appendChar(hex[b / 16]);
+                    sb.appendChar(hex[b % 16]);
+                }
+                sb.append("'");
+                return sb.toString();
+        }
+    }
+
+    // Gleich bei gleichem Typ und Inhalt; INTEGER und REAL werden als Zahlen verglichen.
+    bool equals(SqlValue other) {
+        if (kind == SqlType::Integer && other.kind == SqlType::Real) {
+            return cast<f64>(intValue) == other.realValue;
+        }
+        if (kind == SqlType::Real && other.kind == SqlType::Integer) {
+            return realValue == cast<f64>(other.intValue);
+        }
+        if (kind != other.kind) {
+            return false;
+        }
+        switch (kind) {
+            case SqlType::Null: return true;
+            case SqlType::Boolean: return intValue == other.intValue;
+            case SqlType::Integer: return intValue == other.intValue;
+            case SqlType::Real: return realValue == other.realValue;
+            case SqlType::Text: return textValue == other.textValue;
+            default:
+                if (blobValue.length != other.blobValue.length) {
+                    return false;
+                }
+                for (i64 i = 0; i < blobValue.length; i++) {
+                    if (blobValue[i] != other.blobValue[i]) {
+                        return false;
+                    }
+                }
+                return true;
+        }
+    }
+
+    // Für Treiber: die gespeicherten Rohwerte ohne Umwandlung
+    nodiscard i64 rawInt() { return intValue; }
+    nodiscard f64 rawReal() { return realValue; }
+    nodiscard string rawText() { return textValue; }
+    ref byte[] rawBlob() { return blobValue; }
+}

@@ -1,0 +1,12 @@
+# Test creslib.sql – Laufzeit: Fehler und Transaktionen.
+# Erwartet: Ausgabe "syntax: Statement 1 true\nunique: Statement 2067\nunknown driver: Connection\nmissing file: Connection 14\nunbound: ArgumentException\nno row: Statement\nunknown column: ArgumentException\nrolled back: 1 false\ncommitted: 3\nnested: Transaction\ncommit without: Transaction\nmanual rollback: 3\nafter close: false Connection"; Exit-Code 0
+name: app
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+dependencies:
+  - name: creslib.sql
+    path: ../../../../..
+    allowNative: true

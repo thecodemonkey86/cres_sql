@@ -1,0 +1,47 @@
+// creslib.sql: Fehler der Datenbank (entspricht QSqlError; hier als Ausnahme geworfen)
+package creslib.sql;
+
+// Art des Fehlers wie QSqlError::ErrorType
+export enum SqlErrorType { Connection, Statement, Transaction, Unknown }
+
+export class SqlException : Exception {
+public:
+    SqlErrorType type;
+    // Fehlercode des Treibers (bei SQLite der erweiterte Ergebniscode), 0 wenn unbekannt
+    i32 nativeCode;
+    // Meldung der Datenbank
+    string databaseText;
+    // die Anweisung, bei der der Fehler auftrat, sonst leer
+    string sql;
+
+    constructor(SqlErrorType type, string databaseText, i32 nativeCode, string sql)
+        : base(databaseText) {
+        // Meldung erst hier: ein statischer Aufruf mit lokalen Variablen im base-Argument
+        // verdirbt in crescc (M31) den Speicher
+        this.message = SqlException::compose(type, databaseText, nativeCode, sql);
+        this.type = type;
+        this.nativeCode = nativeCode;
+        this.databaseText = databaseText;
+        this.sql = sql;
+    }
+
+    static string typeName(SqlErrorType type) {
+        switch (type) {
+            case SqlErrorType::Connection: return "connection error";
+            case SqlErrorType::Statement: return "statement error";
+            case SqlErrorType::Transaction: return "transaction error";
+            default: return "error";
+        }
+    }
+
+    static string compose(SqlErrorType type, string text, i32 code, string sql) {
+        string m = SqlException::typeName(type) + ": " + text;
+        if (code != 0) {
+            m = m + " (code " + code.toString() + ")";
+        }
+        if (sql != "") {
+            m = m + " in: " + sql;
+        }
+        return m;
+    }
+}

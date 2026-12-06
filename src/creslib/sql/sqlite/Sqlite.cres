@@ -1,0 +1,440 @@
+// creslib.sql.sqlite: Treiber für SQLite 3 über die C-Brücke native/cressql_sqlite.c
+package creslib.sql.sqlite;
+
+using creslib.sql.SqlConnectOptions;
+using creslib.sql.SqlDriver;
+using creslib.sql.SqlErrorType;
+using creslib.sql.SqlException;
+using creslib.sql.SqlFeature;
+using creslib.sql.SqlField;
+using creslib.sql.SqlRecord;
+using creslib.sql.SqlResult;
+using creslib.sql.SqlTableType;
+using creslib.sql.SqlType;
+using creslib.sql.SqlValue;
+
+extern("cressql_sqlite") handle SqliteDb(csq_db_free);
+extern("cressql_sqlite") handle SqliteStmt(csq_stmt_free);
+
+extern("cressql_sqlite") class SqliteC {
+public:
+    static own SqliteDb? csq_db_open(string path, i32 flags);
+    static void csq_db_close(mut SqliteDb db);
+    static bool csq_db_is_open(SqliteDb db);
+    static i32 csq_db_errcode(SqliteDb db);
+    static string csq_db_errmsg(SqliteDb db);
+    static i32 csq_db_exec(mut SqliteDb db, string sql);
+    static i64 csq_db_changes(SqliteDb db);
+    static i64 csq_db_last_insert_rowid(SqliteDb db);
+    static bool csq_db_autocommit(SqliteDb db);
+    static i32 csq_db_busy_timeout(mut SqliteDb db, i32 millis);
+    static string csq_libversion();
+
+    static own SqliteStmt? csq_stmt_prepare(mut SqliteDb db, string sql);
+    static i32 csq_stmt_errcode(SqliteStmt s);
+    static string csq_stmt_errmsg(SqliteStmt s);
+    static i32 csq_stmt_step(mut SqliteStmt s);
+    static i32 csq_stmt_reset(mut SqliteStmt s);
+    static i32 csq_stmt_clear_bindings(mut SqliteStmt s);
+    static bool csq_stmt_readonly(SqliteStmt s);
+    static i64 csq_stmt_changes(SqliteStmt s);
+    static i64 csq_stmt_last_insert_rowid(SqliteStmt s);
+    static i32 csq_stmt_param_count(SqliteStmt s);
+    static string? csq_stmt_param_name(SqliteStmt s, i32 index);
+    static i32 csq_stmt_param_index(SqliteStmt s, string name);
+    static i32 csq_stmt_bind_null(mut SqliteStmt s, i32 index);
+    static i32 csq_stmt_bind_int64(mut SqliteStmt s, i32 index, i64 value);
+    static i32 csq_stmt_bind_double(mut SqliteStmt s, i32 index, f64 value);
+    static i32 csq_stmt_bind_text(mut SqliteStmt s, i32 index, string value);
+    static i32 csq_stmt_bind_blob(mut SqliteStmt s, i32 index, byte[] value);
+    static i32 csq_stmt_column_count(SqliteStmt s);
+    static string csq_stmt_column_name(SqliteStmt s, i32 index);
+    static string? csq_stmt_column_decltype(SqliteStmt s, i32 index);
+    static i32 csq_stmt_column_type(SqliteStmt s, i32 index);
+    static i64 csq_stmt_column_int64(SqliteStmt s, i32 index);
+    static f64 csq_stmt_column_double(SqliteStmt s, i32 index);
+    static string csq_stmt_column_text(SqliteStmt s, i32 index);
+    static i64 csq_stmt_column_bytes(SqliteStmt s, i32 index);
+    static void csq_stmt_column_blob_copy(SqliteStmt s, i32 index, mut byte[] buffer);
+}
+
+class SqliteCodes {
+public:
+    static const i32 OK = 0;
+    static const i32 ROW = 100;
+    static const i32 DONE = 101;
+}
+
+// Ergebnis einer vorbereiteten Anweisung
+class SqliteResult : SqlResult {
+private:
+    // null für eine leere Anweisung (nur Leerraum oder Kommentar)
+    SqliteStmt? stmt;
+    string sql;
+    // exec hat schon die erste Zeile geholt
+    bool pending = false;
+    bool done = true;
+    bool stepped = false;
+    i64 changes = 0;
+    i64 rowid = 0;
+
+    SqlException failure(string what) {
+        ref SqliteStmt? s = this.stmt;
+        if (s == null) {
+            return new SqlException(SqlErrorType::Statement, what, 0, sql);
+        }
+        return new SqlException(SqlErrorType::Statement, SqliteC::csq_stmt_errmsg(s),
+            SqliteC::csq_stmt_errcode(s), sql);
+    }
+
+    void check(i32 rc) {
+        if (rc != SqliteCodes::OK) {
+            throw failure("SQLite error " + rc.toString());
+        }
+    }
+
+public:
+    constructor(own SqliteStmt? stmt, string sql) {
+        this.stmt = stmt;
+        this.sql = sql;
+    }
+
+    override i64 parameterCount() {
+        ref SqliteStmt? s = this.stmt;
+        if (s == null) {
+            return 0;
+        }
+        return cast<i64>(SqliteC::csq_stmt_param_count(s));
+    }
+
+    override i64? parameterIndex(string name) {
+        ref SqliteStmt? s = this.stmt;
+        if (s == null || name == "") {
+            return null;
+        }
+        char first = name[0];
+        if (first == ':' || first == '@' || first == '$' || first == '?') {
+            i32 i = SqliteC::csq_stmt_param_index(s, name);
+            return i == 0 ? null : cast<i64>(i - 1);
+        }
+        string[] prefixes = [":", "@", "$"];
+        for (i64 k = 0; k < prefixes.length; k++) {
+            i32 i = SqliteC::csq_stmt_param_index(s, prefixes[k] + name);
+            if (i != 0) {
+                return cast<i64>(i - 1);
+            }
+        }
+        return null;
+    }
+
+    override void bind(i64 index, SqlValue value) mut {
+        ref mut SqliteStmt? s = mut this.stmt;
+        if (s == null) {
+            throw failure("statement has no placeholders");
+        }
+        if (stepped) {
+            discard SqliteC::csq_stmt_reset(mut s);
+            stepped = false;
+            pending = false;
+        }
+        i32 i = cast<i32>(index + 1);
+        i32 rc = 0;
+        switch (value.type()) {
+            case SqlType::Null: rc = SqliteC::csq_stmt_bind_null(mut s, i); break;
+            case SqlType::Boolean: rc = SqliteC::csq_stmt_bind_int64(mut s, i, value.rawInt()); break;
+            case SqlType::Integer: rc = SqliteC::csq_stmt_bind_int64(mut s, i, value.rawInt()); break;
+            case SqlType::Real: rc = SqliteC::csq_stmt_bind_double(mut s, i, value.rawReal()); break;
+            case SqlType::Text: rc = SqliteC::csq_stmt_bind_text(mut s, i, value.rawText()); break;
+            default: rc = SqliteC::csq_stmt_bind_blob(mut s, i, value.rawBlob()); break;
+        }
+        check(rc);
+    }
+
+    override void clearBindings() mut {
+        ref mut SqliteStmt? s = mut this.stmt;
+        if (s != null) {
+            discard SqliteC::csq_stmt_reset(mut s);
+            discard SqliteC::csq_stmt_clear_bindings(mut s);
+        }
+        stepped = false;
+        pending = false;
+        done = true;
+    }
+
+    override bool exec() mut {
+        ref mut SqliteStmt? s = mut this.stmt;
+        if (s == null) {
+            pending = false;
+            done = true;
+            changes = 0;
+            return false;
+        }
+        if (stepped) {
+            discard SqliteC::csq_stmt_reset(mut s);
+        }
+        stepped = true;
+        i32 rc = SqliteC::csq_stmt_step(mut s);
+        if (rc == SqliteCodes::ROW) {
+            pending = true;
+            done = false;
+        } else if (rc == SqliteCodes::DONE) {
+            pending = false;
+            done = true;
+        } else {
+            SqlException e = failure("step failed");
+            discard SqliteC::csq_stmt_reset(mut s);
+            stepped = false;
+            throw e;
+        }
+        changes = SqliteC::csq_stmt_changes(s);
+        rowid = SqliteC::csq_stmt_last_insert_rowid(s);
+        return SqliteC::csq_stmt_column_count(s) > 0;
+    }
+
+    override bool fetchNext() mut {
+        if (pending) {
+            pending = false;
+            return true;
+        }
+        if (done) {
+            return false;
+        }
+        ref mut SqliteStmt? s = mut this.stmt;
+        if (s == null) {
+            return false;
+        }
+        i32 rc = SqliteC::csq_stmt_step(mut s);
+        if (rc == SqliteCodes::ROW) {
+            return true;
+        }
+        done = true;
+        if (rc != SqliteCodes::DONE) {
+            throw failure("step failed");
+        }
+        return false;
+    }
+
+    override i64 columnCount() {
+        ref SqliteStmt? s = this.stmt;
+        if (s == null) {
+            return 0;
+        }
+        return cast<i64>(SqliteC::csq_stmt_column_count(s));
+    }
+
+    override own SqlField column(i64 index) {
+        ref SqliteStmt? s = this.stmt;
+        if (s == null) {
+            fail("statement has no columns");
+        }
+        i32 i = cast<i32>(index);
+        string declared = SqliteC::csq_stmt_column_decltype(s, i) ?? "";
+        return new SqlField(SqliteC::csq_stmt_column_name(s, i), SqlField::typeOf(declared), declared);
+    }
+
+    override own SqlValue value(i64 index) {
+        ref SqliteStmt? s = this.stmt;
+        if (s == null) {
+            fail("statement has no columns");
+        }
+        i32 i = cast<i32>(index);
+        // eigene Variable: switch direkt auf einem extern-Aufruf bringt crescc (M31) zum Absturz
+        i32 kind = SqliteC::csq_stmt_column_type(s, i);
+        switch (kind) {
+            case 1: return SqlValue::of(SqliteC::csq_stmt_column_int64(s, i));
+            case 2: return SqlValue::of(SqliteC::csq_stmt_column_double(s, i));
+            case 3: return SqlValue::of(SqliteC::csq_stmt_column_text(s, i));
+            case 4:
+                i64 n = SqliteC::csq_stmt_column_bytes(s, i);
+                byte[] buffer = [];
+                for (i64 k = 0; k < n; k++) {
+                    buffer.push(cast<byte>(cast<ui8>(0)));
+                }
+                SqliteC::csq_stmt_column_blob_copy(s, i, mut buffer);
+                return SqlValue::ofBlob(buffer);
+            default: return SqlValue::ofNull();
+        }
+    }
+
+    override i64 rowsAffected() { return changes; }
+
+    override own SqlValue lastInsertId() {
+        return rowid == 0 ? SqlValue::ofNull() : SqlValue::of(rowid);
+    }
+
+    override i64? size() { return null; }
+
+    override void finish() mut {
+        ref mut SqliteStmt? s = mut this.stmt;
+        if (s != null && stepped) {
+            discard SqliteC::csq_stmt_reset(mut s);
+        }
+        stepped = false;
+        pending = false;
+        done = true;
+    }
+}
+
+// Treiber für SQLite. databaseName ist ein Dateipfad, ":memory:" oder eine URI ("file:…").
+export class SqliteDriver : SqlDriver {
+private:
+    SqliteDb? db = null;
+
+    SqlException error(SqlErrorType type, string sql) {
+        ref SqliteDb? d = this.db;
+        if (d == null) {
+            return new SqlException(SqlErrorType::Connection, "database is not open", 0, sql);
+        }
+        return new SqlException(type, SqliteC::csq_db_errmsg(d), SqliteC::csq_db_errcode(d), sql);
+    }
+
+    void run(string sql, SqlErrorType type) mut {
+        ref mut SqliteDb? d = mut this.db;
+        if (d == null) {
+            throw error(SqlErrorType::Connection, sql);
+        }
+        if (SqliteC::csq_db_exec(mut d, sql) != SqliteCodes::OK) {
+            throw error(type, sql);
+        }
+    }
+
+    static string quote(string text) { return "'" + text.replace("'", "''") + "'"; }
+
+public:
+    constructor() { }
+
+    override string name() { return "sqlite"; }
+
+    override void open(SqlConnectOptions options) mut {
+        close();
+        i32 flags = 0;
+        if (options.readOnly) {
+            flags = flags | 1;
+        }
+        if (!options.create) {
+            flags = flags | 2;
+        }
+        if (options.databaseName.startsWith("file:")) {
+            flags = flags | 4;
+        }
+        SqliteDb? h = SqliteC::csq_db_open(options.databaseName, flags);
+        if (h == null) {
+            throw new SqlException(SqlErrorType::Connection, "out of memory", 7, "");
+        }
+        i32 rc = SqliteC::csq_db_errcode(h);
+        if (rc != SqliteCodes::OK) {
+            throw new SqlException(SqlErrorType::Connection,
+                SqliteC::csq_db_errmsg(h) + " (" + options.databaseName + ")", rc, "");
+        }
+        if (options.busyTimeoutMillis > 0) {
+            discard SqliteC::csq_db_busy_timeout(mut h, options.busyTimeoutMillis);
+        }
+        db = h;
+    }
+
+    override void close() mut {
+        db = null;
+    }
+
+    override bool isOpen() {
+        ref SqliteDb? d = this.db;
+        return d != null && SqliteC::csq_db_is_open(d);
+    }
+
+    override bool hasFeature(SqlFeature feature) {
+        switch (feature) {
+            case SqlFeature::QuerySize: return false;
+            default: return true;
+        }
+    }
+
+    override own SqlResult prepare(string sql) mut {
+        ref mut SqliteDb? d = mut this.db;
+        if (d == null) {
+            throw error(SqlErrorType::Connection, sql);
+        }
+        SqliteStmt? s = SqliteC::csq_stmt_prepare(mut d, sql);
+        if (s == null && SqliteC::csq_db_errcode(d) != SqliteCodes::OK) {
+            throw error(SqlErrorType::Statement, sql);
+        }
+        return new SqliteResult(s, sql);
+    }
+
+    override i64 exec(string sql) mut {
+        run(sql, SqlErrorType::Statement);
+        ref SqliteDb? d = this.db;
+        if (d == null) {
+            return 0;
+        }
+        return SqliteC::csq_db_changes(d);
+    }
+
+    override void beginTransaction() mut { run("BEGIN", SqlErrorType::Transaction); }
+
+    override void commitTransaction() mut { run("COMMIT", SqlErrorType::Transaction); }
+
+    override void rollbackTransaction() mut { run("ROLLBACK", SqlErrorType::Transaction); }
+
+    override bool inTransaction() {
+        ref SqliteDb? d = this.db;
+        return d != null && !SqliteC::csq_db_autocommit(d);
+    }
+
+    override string[] tables(SqlTableType type) mut {
+        string condition = "";
+        switch (type) {
+            case SqlTableType::Tables:
+                condition = "type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'";
+                break;
+            case SqlTableType::Views:
+                condition = "type = 'view'";
+                break;
+            case SqlTableType::SystemTables:
+                condition = "type = 'table' AND name LIKE 'sqlite\\_%' ESCAPE '\\'";
+                break;
+            default:
+                condition = "type IN ('table', 'view')";
+                break;
+        }
+        string sql = "SELECT name FROM sqlite_schema WHERE " + condition + " ORDER BY name";
+        SqlResult r = prepare(sql);
+        string[] names = [];
+        discard r.exec();
+        while (r.fetchNext()) {
+            names.push(r.value(0).toText() ?? "");
+        }
+        if (type == SqlTableType::SystemTables || type == SqlTableType::AllTables) {
+            names.push("sqlite_schema");
+            names.sort();
+        }
+        return names;
+    }
+
+    override own SqlRecord record(string table) mut {
+        SqlResult r = prepare("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info(?)");
+        r.bind(0, SqlValue::of(table));
+        discard r.exec();
+        SqlRecord rec = new SqlRecord();
+        while (r.fetchNext()) {
+            string declared = r.value(1).toText() ?? "";
+            SqlField f = new SqlField(r.value(0).toText() ?? "", SqlField::typeOf(declared), declared);
+            f.tableName = table;
+            f.required = (r.value(2).toInt() ?? 0) != 0;
+            f.defaultValue = r.value(3).toText();
+            i64 pk = r.value(4).toInt() ?? 0;
+            f.primaryKey = pk != 0;
+            f.autoValue = pk != 0 && declared.toUpper() == "INTEGER";
+            rec.append(f);
+        }
+        return rec;
+    }
+
+    override string escapeIdentifier(string identifier) {
+        if (identifier.startsWith("\"") && identifier.endsWith("\"") && identifier.length >= 2) {
+            return identifier;
+        }
+        return "\"" + identifier.replace("\"", "\"\"") + "\"";
+    }
+
+    override string version() { return SqliteC::csq_libversion(); }
+}

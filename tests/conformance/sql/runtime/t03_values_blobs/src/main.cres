@@ -1,0 +1,107 @@
+using cres.core.FormatException;
+using cres.io.File;
+using creslib.sql.SqlConnectOptions;
+using creslib.sql.SqlDatabase;
+using creslib.sql.SqlException;
+using creslib.sql.SqlQuery;
+using creslib.sql.SqlRecord;
+using creslib.sql.SqlTableType;
+using creslib.sql.SqlValue;
+
+class Util {
+public:
+    static string b(bool v) { return v ? "true" : "false"; }
+}
+
+i32 main(string[] args) {
+    SqlDatabase db = SqlDatabase::open("sqlite", ":memory:");
+    discard db.exec("CREATE TABLE item (id INTEGER PRIMARY KEY, data BLOB, note TEXT)");
+
+    byte[] data = [cast<byte>(cast<ui8>(0)), cast<byte>(cast<ui8>(255)), cast<byte>(cast<ui8>(16))];
+    SqlQuery ins = db.prepare("INSERT INTO item (data, note) VALUES (?, ?)");
+    ins.addBindValue(SqlValue::ofBlob(data));
+    ins.addBindValue(SqlValue::ofNull());
+    ins.exec();
+
+    SqlQuery q = db.query("SELECT data FROM item");
+    discard q.next();
+    // Umgehung crescc-Bug 3 (siehe CLAUDE.md): q.value(0).toBlob() direkt meldet fälschlich R-5.24.
+    ref SqlValue cell = q.value(0);
+    byte[]? back = cell.toBlob();
+    i64 n = back == null ? -1 : back.length;
+    print("blob: " + q.value(0).toString() + " " + n.toString() + " " + Util::b(q.value(0) == SqlValue::ofBlob(data)));
+
+    SqlQuery t = db.prepare("SELECT ?, ?, ?, ?");
+    t.addBindValue("grüße €");
+    t.addBindValue(i64::MAX);
+    t.addBindValue(i64::MIN);
+    t.addBindValue(2.5);
+    t.exec();
+    discard t.next();
+    print("text: " + (t.value(0).toText() ?? ""));
+    print("max: " + (t.value(1).toInt() ?? 0).toString());
+    print("min: " + (t.value(2).toInt() ?? 0).toString());
+    print("real: " + t.value(3).toString());
+
+    SqlValue s = SqlValue::of(" 42 ");
+    f64 r = SqlValue::of(42).toReal() ?? 0.0;
+    print("conv: " + (s.toInt() ?? 0).toString() + " " + r.toString() + " " + Util::b(SqlValue::of("TRUE").toBool() ?? false)
+        + " " + (SqlValue::of(7.9).toInt() ?? 0).toString() + " " + Util::b(SqlValue::of(0).toBool() ?? true));
+    try {
+        i64? x = SqlValue::of("abc").toInt();
+        print("no error");
+    } catch (FormatException e) {
+        print("format: FormatException");
+    }
+    print("null: " + Util::b(SqlValue::ofNull().isNull()) + " " + (SqlValue::ofNull().toText() ?? "null"));
+    print("equal: " + Util::b(SqlValue::of(2) == SqlValue::of(2.0)) + " " + Util::b(SqlValue::of("2") == SqlValue::of(2))
+        + " " + Util::b(SqlValue::ofNull() == SqlValue::ofNull()));
+    print("quoted: " + SqlValue::of("it's").toString());
+
+    SqlQuery all = db.query("SELECT id, data, note FROM item");
+    discard all.next();
+    SqlRecord rec = all.record();
+    string[] parts = [];
+    for (i64 i = 0; i < rec.count(); i++) {
+        parts.push(rec.fieldName(i) + "=" + rec.value(i).toString());
+    }
+    print("record: " + string::join(", ", parts));
+    print("columns: " + all.columnCount().toString() + " " + string::join(" ", rec.fieldNames()));
+
+    SqlQuery empty = db.prepare("  -- nothing here\n");
+    empty.exec();
+    print("empty: " + Util::b(empty.next()));
+
+    i64 changed = db.exec("INSERT INTO item (note) VALUES ('x'); INSERT INTO item (note) VALUES ('y'); UPDATE item SET note = 'z' WHERE note IN ('x', 'y')");
+    print("script: " + changed.toString());
+
+    discard db.exec("CREATE VIEW v_item AS SELECT id FROM item");
+    print("views: " + string::join(", ", db.tables(SqlTableType::Views)));
+    print("all: " + string::join(", ", db.tables(SqlTableType::AllTables)));
+    print("escape: " + db.escapeIdentifier("a\"b"));
+
+    string path = "cressql_test_t03.db";
+    if (File::exists(path)) {
+        File::delete(path);
+    }
+    {
+        SqlDatabase f = SqlDatabase::open("sqlite", path);
+        discard f.exec("CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1), (2)");
+    }
+    {
+        SqlConnectOptions o = new SqlConnectOptions(path);
+        o.readOnly = true;
+        SqlDatabase f = SqlDatabase::open("sqlite", o);
+        SqlQuery c = f.query("SELECT COUNT(*) FROM t");
+        discard c.next();
+        print("file rows: " + c.value(0).toString());
+        try {
+            discard f.exec("INSERT INTO t VALUES (3)");
+            print("no error");
+        } catch (SqlException e) {
+            print("readonly: Statement");
+        }
+    }
+    File::delete(path);
+    return 0;
+}

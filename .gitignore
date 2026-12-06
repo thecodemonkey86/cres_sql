@@ -1,0 +1,4 @@
+# gebaute C-Brücke (native/build.sh, nativeuild.cmd)
+native/build/
+# Testdatenbanken
+*.db

@@ -1,0 +1,140 @@
+// creslib.sql: eine Verbindung zu einer Datenbank (entspricht QSqlDatabase).
+// Anders als in Qt gibt es keine globale Liste benannter Verbindungen: eine SqlDatabase ist
+// ein gewöhnlicher Wert, der seine Verbindung besitzt und sie beim Freigeben schließt.
+package creslib.sql;
+
+using cres.core.ArgumentException;
+using creslib.sql.sqlite.SqliteDriver;
+
+export class SqlDatabase {
+private:
+    SqlDriver driver;
+    SqlConnectOptions options;
+
+    constructor(own SqlDriver driver, own SqlConnectOptions options) {
+        this.driver = driver;
+        this.options = options;
+    }
+
+    static own SqlDriver createDriver(string name) {
+        string n = name.toLower();
+        if (n == "sqlite" || n == "sqlite3" || n == "qsqlite") {
+            return new SqliteDriver();
+        }
+        throw new SqlException(SqlErrorType::Connection, "unknown SQL driver '" + name + "'", 0, "");
+    }
+
+public:
+    // Namen der eingebauten Treiber (QSqlDatabase::drivers)
+    static string[] drivers() { return ["sqlite"]; }
+
+    static bool isDriverAvailable(string name) {
+        string n = name.toLower();
+        return n == "sqlite" || n == "sqlite3" || n == "qsqlite";
+    }
+
+    // öffnet eine Verbindung mit einem eingebauten Treiber ("sqlite"; Qt-Namen wie
+    // "QSQLITE" gehen auch). Wirft SqlException, wenn das nicht gelingt.
+    static own SqlDatabase open(string driverName, string databaseName) {
+        return SqlDatabase::open(driverName, new SqlConnectOptions(databaseName));
+    }
+
+    static own SqlDatabase open(string driverName, own SqlConnectOptions options) {
+        return SqlDatabase::withDriver(SqlDatabase::createDriver(driverName), options);
+    }
+
+    // öffnet eine Verbindung mit einem eigenen Treiber (QSqlDatabase::addDatabase(QSqlDriver*))
+    static own SqlDatabase withDriver(own SqlDriver driver, own SqlConnectOptions options) {
+        driver.open(options);
+        return new SqlDatabase(driver, options);
+    }
+
+    nodiscard string driverName() { return driver.name(); }
+
+    nodiscard string databaseName() { return options.databaseName; }
+
+    nodiscard bool isOpen() { return driver.isOpen(); }
+
+    // schließt die Verbindung; offene Abfragen bleiben gültig, bis sie freigegeben werden
+    void close() mut { driver.close(); }
+
+    // öffnet die Verbindung erneut mit denselben Daten
+    void reopen() mut {
+        driver.close();
+        driver.open(options);
+    }
+
+    nodiscard bool hasFeature(SqlFeature feature) { return driver.hasFeature(feature); }
+
+    // bereitet eine Anweisung mit Platzhaltern vor (QSqlQuery::prepare)
+    nodiscard own SqlQuery prepare(string sql) mut {
+        return new SqlQuery(driver.prepare(sql), sql);
+    }
+
+    // bereitet eine Anweisung vor und führt sie aus (QSqlQuery::exec(QString))
+    nodiscard own SqlQuery query(string sql) mut {
+        SqlQuery q = new SqlQuery(driver.prepare(sql), sql);
+        q.exec();
+        return q;
+    }
+
+    // führt eine oder mehrere Anweisungen ohne Ergebnis aus; liefert die Anzahl der
+    // geänderten Zeilen der letzten
+    i64 exec(string sql) mut { return driver.exec(sql); }
+
+    // QSqlDatabase::transaction, commit, rollback; Fehler werfen SqlException
+    void transaction() mut {
+        if (driver.inTransaction()) {
+            throw new SqlException(SqlErrorType::Transaction, "a transaction is already active", 0, "");
+        }
+        driver.beginTransaction();
+    }
+
+    void commit() mut {
+        if (!driver.inTransaction()) {
+            throw new SqlException(SqlErrorType::Transaction, "no transaction is active", 0, "");
+        }
+        driver.commitTransaction();
+    }
+
+    void rollback() mut {
+        if (!driver.inTransaction()) {
+            throw new SqlException(SqlErrorType::Transaction, "no transaction is active", 0, "");
+        }
+        driver.rollbackTransaction();
+    }
+
+    nodiscard bool inTransaction() { return driver.inTransaction(); }
+
+    // führt work in einer Transaktion aus: commit am Ende, rollback, wenn eine Ausnahme
+    // work verlässt (die Ausnahme wird weitergeworfen)
+    void transact(Func<mut SqlDatabase, void> work) mut {
+        transaction();
+        try {
+            work(mut this);
+        } catch (Exception e) {
+            if (driver.inTransaction()) {
+                driver.rollbackTransaction();
+            }
+            throw e;
+        }
+        commit();
+    }
+
+    nodiscard string[] tables() mut { return driver.tables(SqlTableType::Tables); }
+
+    nodiscard string[] tables(SqlTableType type) mut { return driver.tables(type); }
+
+    // Spalten einer Tabelle (QSqlDatabase::record); ArgumentException, wenn es sie nicht gibt
+    nodiscard own SqlRecord record(string table) mut {
+        SqlRecord r = driver.record(table);
+        if (r.isEmpty()) {
+            throw new ArgumentException("no table named " + table);
+        }
+        return r;
+    }
+
+    nodiscard string escapeIdentifier(string identifier) { return driver.escapeIdentifier(identifier); }
+
+    nodiscard string version() { return driver.version(); }
+}

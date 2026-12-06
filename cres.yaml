@@ -1,0 +1,8 @@
+name: creslib.sql
+version: 0.1.0
+type: library
+sources:
+  - src
+native: true
+nativePaths:
+  - native/build

@@ -1,0 +1,129 @@
+using cres.core.ArgumentException;
+using creslib.sql.SqlConnectOptions;
+using creslib.sql.SqlDatabase;
+using creslib.sql.SqlErrorType;
+using creslib.sql.SqlException;
+using creslib.sql.SqlQuery;
+
+class Names {
+public:
+    static string of(SqlErrorType t) {
+        switch (t) {
+            case SqlErrorType::Connection: return "Connection";
+            case SqlErrorType::Statement: return "Statement";
+            case SqlErrorType::Transaction: return "Transaction";
+            default: return "Unknown";
+        }
+    }
+
+    static i64 count(mut SqlDatabase db) {
+        SqlQuery q = db.query("SELECT COUNT(*) FROM item");
+        discard q.next();
+        return q.value(0).toInt() ?? -1;
+    }
+}
+
+i32 main(string[] args) {
+    SqlDatabase db = SqlDatabase::open("QSQLITE", ":memory:");
+    discard db.exec("CREATE TABLE item (id INTEGER PRIMARY KEY, code TEXT UNIQUE)");
+
+    try {
+        SqlQuery q = db.prepare("SELEC * FROM item");
+        print("no error");
+    } catch (SqlException e) {
+        print("syntax: " + Names::of(e.type) + " " + e.nativeCode.toString() + " " + (e.sql == "SELEC * FROM item" ? "true" : "false"));
+    }
+
+    discard db.exec("INSERT INTO item (code) VALUES ('a')");
+    try {
+        SqlQuery q = db.prepare("INSERT INTO item (code) VALUES (?)");
+        q.addBindValue("a");
+        q.exec();
+        print("no error");
+    } catch (SqlException e) {
+        print("unique: " + Names::of(e.type) + " " + e.nativeCode.toString());
+    }
+
+    try {
+        SqlDatabase other = SqlDatabase::open("oracle", "x");
+        print("no error");
+    } catch (SqlException e) {
+        print("unknown driver: " + Names::of(e.type));
+    }
+
+    try {
+        SqlConnectOptions o = new SqlConnectOptions("/nonexistent-dir-cressql/none.db");
+        o.create = false;
+        SqlDatabase other = SqlDatabase::open("sqlite", o);
+        print("no error");
+    } catch (SqlException e) {
+        print("missing file: " + Names::of(e.type) + " " + e.nativeCode.toString());
+    }
+
+    try {
+        SqlQuery q = db.prepare("SELECT * FROM item WHERE code = :code");
+        q.exec();
+        print("no error");
+    } catch (ArgumentException e) {
+        print("unbound: ArgumentException");
+    }
+
+    try {
+        SqlQuery q = db.query("SELECT code FROM item");
+        string s = q.value(0).toString();
+        print("no error " + s);
+    } catch (SqlException e) {
+        print("no row: " + Names::of(e.type));
+    }
+
+    try {
+        SqlQuery q = db.query("SELECT code FROM item");
+        discard q.next();
+        string s = q.value("nope").toString();
+        print("no error " + s);
+    } catch (ArgumentException e) {
+        print("unknown column: ArgumentException");
+    }
+
+    try {
+        db.transact((mut SqlDatabase d) => {
+            discard d.exec("INSERT INTO item (code) VALUES ('b')");
+            discard d.exec("INSERT INTO item (code) VALUES ('a')");
+        });
+        print("no error");
+    } catch (SqlException e) {
+        print("rolled back: " + Names::count(mut db).toString() + " " + (db.inTransaction() ? "true" : "false"));
+    }
+
+    db.transact((mut SqlDatabase d) => {
+        discard d.exec("INSERT INTO item (code) VALUES ('b')");
+        discard d.exec("INSERT INTO item (code) VALUES ('c')");
+    });
+    print("committed: " + Names::count(mut db).toString());
+
+    db.transaction();
+    try {
+        db.transaction();
+        print("no error");
+    } catch (SqlException e) {
+        print("nested: " + Names::of(e.type));
+    }
+    discard db.exec("INSERT INTO item (code) VALUES ('d')");
+    db.rollback();
+    try {
+        db.commit();
+        print("no error");
+    } catch (SqlException e) {
+        print("commit without: " + Names::of(e.type));
+    }
+    print("manual rollback: " + Names::count(mut db).toString());
+
+    db.close();
+    try {
+        discard db.exec("SELECT 1");
+        print("no error");
+    } catch (SqlException e) {
+        print("after close: " + (db.isOpen() ? "true" : "false") + " " + Names::of(e.type));
+    }
+    return 0;
+}

@@ -1,0 +1,12 @@
+# Test creslib.sql – Laufzeit: Werte, BLOBs, Dateien und Metadaten.
+# Erwartet: Ausgabe "blob: x'00ff10' 3 true\ntext: grüße €\nmax: 9223372036854775807\nmin: -9223372036854775808\nreal: 2.5\nconv: 42 42 true 7 false\nformat: FormatException\nnull: true null\nequal: true false true\nquoted: 'it''s'\nrecord: id=1, data=x'00ff10', note=NULL\ncolumns: 3 id data note\nempty: false\nscript: 2\nviews: v_item\nall: item, sqlite_schema, v_item\nescape: \"a\"\"b\"\nfile rows: 2\nreadonly: Statement"; Exit-Code 0
+name: app
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+dependencies:
+  - name: creslib.sql
+    path: ../../../../..
+    allowNative: true

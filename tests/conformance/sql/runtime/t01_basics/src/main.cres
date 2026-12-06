@@ -1,0 +1,71 @@
+using creslib.sql.SqlDatabase;
+using creslib.sql.SqlQuery;
+using creslib.sql.SqlRecord;
+using creslib.sql.SqlValue;
+
+i32 main(string[] args) {
+    SqlDatabase db = SqlDatabase::open("sqlite", ":memory:");
+    discard db.exec("CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INTEGER, height REAL, active BOOLEAN)");
+    print("tables: " + string::join(", ", db.tables()));
+
+    SqlQuery ins = db.prepare("INSERT INTO person (name, age, height, active) VALUES (:name, :age, :height, :active)");
+    ins.bindValue(":name", "Ada");
+    ins.bindValue(":age", 36);
+    ins.bindValue("height", 1.70);
+    ins.bindValue("active", true);
+    ins.exec();
+    ins.bindValue(":name", "Bob");
+    ins.bindValue(":age", 17);
+    ins.bindNull(":height");
+    ins.bindValue(":active", SqlValue::ofNull());
+    ins.exec();
+    ins.bindValue(":name", "Cy");
+    ins.bindValue(":age", 52);
+    ins.bindValue(":height", 1.81);
+    ins.bindValue(":active", false);
+    ins.exec();
+    i64 lastId = ins.lastInsertId().toInt() ?? -1;
+
+    SqlQuery q = db.query("SELECT id, name, age, height, active FROM person ORDER BY id");
+    i64 rows = 0;
+    while (q.next()) {
+        bool? active = q.value("active").toBool();
+        string a = active == null ? "NULL" : (active ? "true" : "false");
+        print(q.value(0).toString() + " " + (q.value(1).toText() ?? "") + " " + q.value("AGE").toString()
+            + " " + q.value(3).toString() + " " + a);
+        rows++;
+    }
+
+    SqlQuery adults = db.prepare("SELECT name FROM person WHERE age >= ? ORDER BY name");
+    adults.addBindValue(18);
+    adults.exec();
+    string[] names = [];
+    while (adults.next()) {
+        names.push(adults.value(0).toText() ?? "");
+    }
+    print("adults: " + string::join(", ", names));
+    print("rows: " + rows.toString());
+    print("last id: " + lastId.toString());
+
+    SqlQuery upd = db.prepare("UPDATE person SET active = 1 WHERE age > ?");
+    upd.bindValue(0, 30);
+    upd.exec();
+    print("updated: " + upd.numRowsAffected().toString());
+
+    SqlRecord rec = db.record("person");
+    string[] parts = [];
+    for (i64 i = 0; i < rec.count(); i++) {
+        string p = rec.fieldName(i) + " " + rec.field(i).declaredType;
+        if (rec.field(i).primaryKey) { p = p + " pk"; }
+        if (rec.field(i).required) { p = p + " required"; }
+        parts.push(p);
+    }
+    print("record: " + string::join(", ", parts));
+
+    adults.addBindValue(18);
+    adults.exec();
+    i64 count = 0;
+    while (adults.next()) { count++; }
+    print("age>=18 via positional: " + count.toString());
+    return 0;
+}

@@ -1,0 +1,228 @@
+// creslib.sql: eine Anweisung und ihr Ergebnis (entspricht QSqlQuery).
+//
+//   SqlQuery q = db.prepare("SELECT name FROM person WHERE age >= :age");
+//   q.bindValue(":age", 18);
+//   q.exec();
+//   while (q.next()) {
+//       print(q.value(0).toText() ?? "");
+//   }
+//
+// Fehler werfen SqlException. Positionen von Spalten und Platzhaltern zählen ab 0.
+package creslib.sql;
+
+using cres.core.ArgumentException;
+
+export class SqlQuery {
+private:
+    SqlResult result;
+    string sql;
+    SqlValue[] bound = [];
+    bool[] isBound = [];
+    i64 nextBind = 0;
+    SqlField[] columns = [];
+    SqlValue[] row = [];
+    bool executed = false;
+    bool active = false;
+    bool producesRows = false;
+    bool onRow = false;
+    i64 rowNumber = -1;
+    i64 affected = -1;
+
+    i64 requireParameter(string name) {
+        i64? i = result.parameterIndex(name);
+        if (i == null) {
+            throw new ArgumentException("no placeholder named " + name + " in: " + sql);
+        }
+        return i;
+    }
+
+    void store(i64 index, own SqlValue value) mut {
+        if (index < 0 || index >= bound.length) {
+            throw new ArgumentException("placeholder position " + index.toString() + " out of range in: " + sql);
+        }
+        bound[index] = value;
+        isBound[index] = true;
+    }
+
+    void requireRow() {
+        if (!onRow) {
+            throw new SqlException(SqlErrorType::Statement, "the query is not positioned on a valid row", 0, sql);
+        }
+    }
+
+public:
+    // wird von SqlDatabase::prepare aufgerufen
+    constructor(own SqlResult result, string sql) {
+        i64 n = result.parameterCount();
+        this.result = result;
+        this.sql = sql;
+        for (i64 i = 0; i < n; i++) {
+            bound.push(SqlValue::ofNull());
+            isBound.push(false);
+        }
+    }
+
+    nodiscard string lastQuery() { return sql; }
+
+    nodiscard i64 parameterCount() { return bound.length; }
+
+    // ---------------------------------------------------------- Platzhalter binden
+
+    void bindValue(string name, own SqlValue value) mut {
+        i64 position = requireParameter(name);
+        store(position, value);
+    }
+    void bindValue(string name, bool value) mut { bindValue(name, SqlValue::of(value)); }
+    void bindValue(string name, i32 value) mut { bindValue(name, SqlValue::of(value)); }
+    void bindValue(string name, i64 value) mut { bindValue(name, SqlValue::of(value)); }
+    void bindValue(string name, f64 value) mut { bindValue(name, SqlValue::of(value)); }
+    void bindValue(string name, string value) mut { bindValue(name, SqlValue::of(value)); }
+    void bindNull(string name) mut { bindValue(name, SqlValue::ofNull()); }
+
+    void bindValue(i64 position, own SqlValue value) mut { store(position, value); }
+    void bindValue(i64 position, bool value) mut { store(position, SqlValue::of(value)); }
+    void bindValue(i64 position, i32 value) mut { store(position, SqlValue::of(value)); }
+    void bindValue(i64 position, i64 value) mut { store(position, SqlValue::of(value)); }
+    void bindValue(i64 position, f64 value) mut { store(position, SqlValue::of(value)); }
+    void bindValue(i64 position, string value) mut { store(position, SqlValue::of(value)); }
+    void bindNull(i64 position) mut { store(position, SqlValue::ofNull()); }
+
+    // bindet an den nächsten Platzhalter (QSqlQuery::addBindValue); nach exec beginnt es wieder vorn
+    void addBindValue(own SqlValue value) mut {
+        i64 position = nextBind;
+        store(position, value);
+        nextBind++;
+    }
+    void addBindValue(bool value) mut { addBindValue(SqlValue::of(value)); }
+    void addBindValue(i32 value) mut { addBindValue(SqlValue::of(value)); }
+    void addBindValue(i64 value) mut { addBindValue(SqlValue::of(value)); }
+    void addBindValue(f64 value) mut { addBindValue(SqlValue::of(value)); }
+    void addBindValue(string value) mut { addBindValue(SqlValue::of(value)); }
+
+    // gebundener Wert an einer Position (QSqlQuery::boundValue)
+    ref SqlValue boundValue(i64 position) { return bound[position]; }
+
+    ref SqlValue boundValue(string name) { return bound[requireParameter(name)]; }
+
+    // setzt alle Platzhalter auf NULL
+    void clearBindings() mut {
+        for (i64 i = 0; i < bound.length; i++) {
+            bound[i] = SqlValue::ofNull();
+            isBound[i] = false;
+        }
+        nextBind = 0;
+        result.clearBindings();
+    }
+
+    // ---------------------------------------------------------- ausführen
+
+    // führt die Anweisung mit den gebundenen Werten aus. Nicht gebundene Platzhalter sind
+    // ein Fehler (ArgumentException). Kann mit neuen Werten wiederholt werden.
+    void exec() mut {
+        for (i64 i = 0; i < bound.length; i++) {
+            if (!isBound[i]) {
+                throw new ArgumentException("placeholder " + i.toString() + " has no value in: " + sql);
+            }
+            result.bind(i, bound[i]);
+        }
+        nextBind = 0;
+        onRow = false;
+        rowNumber = -1;
+        row = [];
+        executed = true;
+        active = false;
+        producesRows = result.exec();
+        active = true;
+        columns = [];
+        i64 n = result.columnCount();
+        for (i64 i = 0; i < n; i++) {
+            columns.push(result.column(i));
+        }
+        affected = producesRows ? -1 : result.rowsAffected();
+    }
+
+    // geht zur nächsten Zeile; false, wenn keine mehr kommt
+    bool next() mut {
+        if (!active || !producesRows) {
+            onRow = false;
+            return false;
+        }
+        if (!result.fetchNext()) {
+            onRow = false;
+            row = [];
+            return false;
+        }
+        onRow = true;
+        rowNumber++;
+        row = [];
+        for (i64 i = 0; i < columns.length; i++) {
+            row.push(result.value(i));
+        }
+        return true;
+    }
+
+    // beendet das Lesen und gibt Sperren frei; die Abfrage kann erneut ausgeführt werden
+    void finish() mut {
+        result.finish();
+        active = false;
+        onRow = false;
+        row = [];
+    }
+
+    // ---------------------------------------------------------- Zustand und Ergebnis
+
+    // ausgeführt und noch nicht mit finish beendet
+    nodiscard bool isActive() { return active; }
+
+    // die Anweisung liefert Zeilen (SELECT, PRAGMA, … RETURNING)
+    nodiscard bool isSelect() { return executed && columns.length > 0; }
+
+    // steht auf einer Zeile
+    nodiscard bool isValid() { return onRow; }
+
+    // Nummer der aktuellen Zeile ab 0, -1 vor der ersten und nach der letzten
+    nodiscard i64 at() { return onRow ? rowNumber : -1; }
+
+    // Anzahl der Zeilen, wenn der Treiber sie kennt; SQLite kennt sie nicht (null)
+    nodiscard i64? size() { return result.size(); }
+
+    // geänderte Zeilen der letzten Anweisung, -1 bei Abfragen und vor exec
+    nodiscard i64 numRowsAffected() { return affected; }
+
+    nodiscard own SqlValue lastInsertId() { return result.lastInsertId(); }
+
+    nodiscard i64 columnCount() { return columns.length; }
+
+    nodiscard string columnName(i64 index) { return columns[index].name; }
+
+    // Wert einer Spalte der aktuellen Zeile
+    ref SqlValue value(i64 index) {
+        requireRow();
+        return row[index];
+    }
+
+    // Wert der Spalte mit diesem Namen (Groß- und Kleinschreibung zählt nicht)
+    ref SqlValue value(string name) {
+        requireRow();
+        string wanted = name.toLower();
+        for (i64 i = 0; i < columns.length; i++) {
+            if (columns[i].name.toLower() == wanted) {
+                return row[i];
+            }
+        }
+        throw new ArgumentException("no column named " + name + " in: " + sql);
+    }
+
+    // Spalten mit den Werten der aktuellen Zeile (ohne Zeile: mit NULL)
+    nodiscard own SqlRecord record() {
+        SqlRecord r = new SqlRecord();
+        for (i64 i = 0; i < columns.length; i++) {
+            SqlField f = copy(columns[i]);
+            if (onRow) {
+                f.value = copy(row[i]);
+            }
+            r.append(f);
+        }
+        return r;
+    }
+}
