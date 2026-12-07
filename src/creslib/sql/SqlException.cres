@@ -15,10 +15,7 @@ public:
     string sql;
 
     constructor(SqlErrorType type, string databaseText, i32 nativeCode, string sql)
-        : base(databaseText) {
-        // Meldung erst hier: ein statischer Aufruf mit lokalen Variablen im base-Argument
-        // verdirbt in crescc (M31) den Speicher
-        this.message = SqlException::compose(type, databaseText, nativeCode, sql);
+        : base(SqlException::compose(type, databaseText, nativeCode, sql)) {
         this.type = type;
         this.nativeCode = nativeCode;
         this.databaseText = databaseText;

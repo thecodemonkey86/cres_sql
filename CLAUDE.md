@@ -22,23 +22,21 @@ Sprache und Compiler: `C:\Users\Bernhard\claude\r++` (Spezifikation dort, v. a.
 - Tests: `tests/conformance/sql/runtime/t0*/` (Projekte mit `# Erwartet:`-Kopf),
   ausführen mit `crescc test tests` im Repo-Wurzelverzeichnis.
 
-## Stand (06.12.2026)
-- `crescc diagnose` ohne Fehler; t01–t03 bestehen unter Windows (crescc.exe aus
-  `r++\cres-compiler\build`, in einer vcvars64-Umgebung) und zuvor t01/t02 unter Linux.
+## Stand (07.12.2026)
+- `crescc diagnose` ohne Fehler; t01–t03 bestehen unter Windows nativ und mit `--interp`
+  (crescc.exe aus `r++\cres-compiler\build`, Stand b0296ab, in einer vcvars64-Umgebung);
+  unter Linux liefen zuvor nur t01/t02.
 - README.md / README.de.md, .gitignore und erster Commit erledigt.
 - Offen: vor dem Veröffentlichen den Paketnamen klären (siehe oben); t03 unter Linux
-  noch nicht ausgeführt.
+  noch nicht ausgeführt. `crescc fmt --check` bemängelt in `Sqlite.cres` nur
+  `extern("…")` (der Formatierer will `extern ("…")`).
 
-## Gefundene Compiler-Bugs (crescc M31) – Umgehungen sind im Code kommentiert
-1. `switch (Extern::f(...))` direkt auf einem extern-Aufruf: `crescc c` stürzt mit
-   `IndexError: Range -1..0 is outside 0..0` ab. Umgehung: Ergebnis erst in eine Variable.
-2. Statischer Aufruf mit lokalen Variablen im `base(...)`-Argument eines Konstruktors
-   (Klasse erbt von Exception) verdirbt den Speicher (Segfault beim Freigeben).
-   Minimalbeispiel: Klasse SqlException mit `: base(SqlException::compose(...))`,
-   wobei compose `string m = …; m = m + …;` und einen switch enthält. Umgehung:
-   `: base(text)` und `this.message = compose(...)` im Rumpf.
-3. Eine Methode mit eigenem Rückgabewert (`own byte[]?`, `own i64[]`), direkt auf dem
-   Ergebnis einer `ref`-Methode aufgerufen und einer Variablen zugewiesen
-   (`byte[]? b = q.value(0).toBlob();`), meldet fälschlich R-5.24 („call returns a
-   borrow“); `string`- und Zahlen-Rückgaben sind nicht betroffen. Umgehung:
-   `ref SqlValue v = q.value(0); byte[]? b = v.toBlob();` (in t03).
+## Frühere Compiler-Bugs (crescc M31) – behoben, Umgehungen am 07.12.2026 entfernt
+Die Bibliothek braucht damit einen crescc ab Commit b0296ab (r++, 07.12.2026).
+1. `switch (Extern::f(...))` direkt auf einem extern-Aufruf ließ `crescc c` mit
+   `IndexError: Range -1..0 is outside 0..0` abstürzen. Behoben mit M34.
+2. `: base(<berechneter Wert>)` in einem Konstruktor (etwa `base(SqlException::compose(...))`
+   oder `base("a" + b)`) gab die Zwischenwerte frei, bevor der Basiskonstruktor lief
+   (Absturz im nativen Code). Behoben in b0296ab.
+3. Eine Methode mit eigenem Rückgabewert direkt auf dem Ergebnis einer `ref`-Methode
+   (`byte[]? b = q.value(0).toBlob();`) meldete fälschlich R-5.24. Behoben in b0296ab.

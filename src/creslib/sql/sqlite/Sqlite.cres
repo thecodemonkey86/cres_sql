@@ -238,9 +238,7 @@ public:
             fail("statement has no columns");
         }
         i32 i = cast<i32>(index);
-        // eigene Variable: switch direkt auf einem extern-Aufruf bringt crescc (M31) zum Absturz
-        i32 kind = SqliteC::csq_stmt_column_type(s, i);
-        switch (kind) {
+        switch (SqliteC::csq_stmt_column_type(s, i)) {
             case 1: return SqlValue::of(SqliteC::csq_stmt_column_int64(s, i));
             case 2: return SqlValue::of(SqliteC::csq_stmt_column_double(s, i));
             case 3: return SqlValue::of(SqliteC::csq_stmt_column_text(s, i));

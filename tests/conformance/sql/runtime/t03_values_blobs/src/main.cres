@@ -25,9 +25,7 @@ i32 main(string[] args) {
 
     SqlQuery q = db.query("SELECT data FROM item");
     discard q.next();
-    // Umgehung crescc-Bug 3 (siehe CLAUDE.md): q.value(0).toBlob() direkt meldet fälschlich R-5.24.
-    ref SqlValue cell = q.value(0);
-    byte[]? back = cell.toBlob();
+    byte[]? back = q.value(0).toBlob();
     i64 n = back == null ? -1 : back.length;
     print("blob: " + q.value(0).toString() + " " + n.toString() + " " + Util::b(q.value(0) == SqlValue::ofBlob(data)));
 
