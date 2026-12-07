@@ -50,9 +50,9 @@ i32 main(string[] args) {
     o2.connectOptions = "MYSQL_OPT_CONNECT_TIMEOUT=soon";
     try {
         SqlDatabase db = SqlDatabase::open("mysql", o2);
-        print("bad number: opened");
+        print("bad timeout: opened");
     } catch (SqlException e) {
-        print("bad number: " + Names::of(e.type) + " " + Names::flag(e.databaseText.contains("MYSQL_OPT_CONNECT_TIMEOUT")));
+        print("bad timeout: " + Names::of(e.type) + " " + Names::flag(e.databaseText.contains("MYSQL_OPT_CONNECT_TIMEOUT")));
     }
 
     SqlConnectOptions o3 = new SqlConnectOptions("test");

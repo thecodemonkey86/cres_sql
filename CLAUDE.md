@@ -43,12 +43,12 @@ Sprache und Compiler: `C:\Users\Bernhard\claude\r++` (Spezifikation dort, v. a.
   noch nicht ausgeführt. `crescc fmt --check` bemängelt in `Sqlite.cres` und `Mysql.cres` nur
   `extern("…")` (der Formatierer will `extern ("…")`).
 
-## Offener crescc-Fehler (gefunden 07.12.2026)
-`crescc test` (parallel) hält Laufzeittests, deren Dateien „timeout“, „sleep“, „Duration“ …
-enthalten, für zeitabhängig und baut sie im Teilprozess vor (`ConformanceTest.prebuild`). Dabei
-wird nur die .exe verschoben, nicht die DLLs daneben; die Ausnahme greift nur, wenn `native/`
-zwei Ordner über dem Test liegt. Folge: STATUS_DLL_NOT_FOUND (-1073741515). Umgehung: diese
-Wörter in Tests meiden (t04 schreibt „bad number“ statt „bad timeout“); mit `-j 1` tritt es nicht auf.
+## Behobener crescc-Fehler (gefunden und behoben 07.12.2026)
+`crescc test` (parallel) baut Laufzeittests, deren Dateien „timeout“, „sleep“, „Duration“ …
+enthalten, im Teilprozess vor (`ConformanceTest.prebuild`) und verschob dabei nur die .exe, nicht
+die DLLs daneben: STATUS_DLL_NOT_FOUND (-1073741515) im Releasemodus unter Windows. Behoben in r++
+(die DLLs ziehen mit um); die Umgehung in t04 („bad number“ statt „bad timeout“) ist entfernt.
+Mit einem älteren crescc `-j 1` verwenden.
 
 ## Frühere Compiler-Bugs (crescc M31) – behoben, Umgehungen am 07.12.2026 entfernt
 Die Bibliothek braucht damit einen crescc ab Commit b0296ab (r++, 07.12.2026).
