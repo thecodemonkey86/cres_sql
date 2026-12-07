@@ -5,7 +5,10 @@ Sprache und Compiler: `C:\Users\Bernhard\claude\r++` (Spezifikation dort, v. a.
 `Cres C Interop.md`, `Cres Packages and Projects.md`, `Cres Standard Library.md`).
 
 ## Aufbau
-- `cres.yaml`: Library `creslib.sql`, `native: true`, `nativePaths: [native/build]`.
+- `cres.yaml`: Library `creslib.sql`, `native: true`, `nativeLibraries` mit den Quellen beider
+  C-Brücken (R-15.20, crescc ab M35): Der Compiler baut sie mit, Bauskripte gibt es nicht mehr.
+  SQLite kommt vom System (`libsWindows: [winsqlite3]` mit `CSQ_WINSQLITE`, `libsLinux:
+  [":libsqlite3.so.0"]` ohne Header, `libsMacos: [sqlite3]` mit `CSQ_HAVE_SQLITE3_H`).
   Der Name `creslib.sql` ist ein Vorschlag (Owner `cres` ist reserviert); vor dem
   Veröffentlichen ggf. umbenennen (alle `package`/`using`-Zeilen).
 - `src/creslib/sql/`: `SqlValue` (QVariant-Ersatz, `SqlType`), `SqlException`
@@ -17,19 +20,20 @@ Sprache und Compiler: `C:\Users\Bernhard\claude\r++` (Spezifikation dort, v. a.
   schreibt `:name`-Platzhalter in `?` um (`MysqlSql`). `native/cressql_mysql.c` lädt
   libmysql/libmariadb erst beim Verbinden (dlopen/LoadLibrary), weil crescc alle
   extern-Bibliotheken vor `main` lädt (R-15.12); MYSQL_BIND/MYSQL_FIELD sind dort nachgebildet.
-  Verbindungsaufbau in mehreren C-Aufrufen, weil der Interpreter höchstens 12 Argumente übergibt.
+  Verbindungsaufbau in einem C-Aufruf (`csq_my_connect`, 13 Argumente; seit M35 übergibt auch
+  der Interpreter bis zu 24).
 - `native/cressql_sqlite.c`: C-Brücke (Handles, Fehlercodes, BLOB-Kopie), weil
-  Kapitel 15 keine `sqlite3**`-Ausgabeparameter kennt. `native/build.sh` baut
-  `native/build/libcressql_sqlite.so` (mit `native/sqlite/sqlite3.c`, falls vorhanden,
-  sonst gegen System-SQLite). `native\build.cmd` baut unter Windows (MSVC, lädt
-  vcvars über vswhere) `native\build\cressql_sqlite.dll`: mit Amalgamation aus
-  `native\sqlite\`, sonst gegen `winsqlite3.dll` aus dem Windows SDK (`CSQ_WINSQLITE`).
+  Kapitel 15 keine `sqlite3**`-Ausgabeparameter kennt.
 - Tests: `tests/conformance/sql/runtime/t0*/` (Projekte mit `# Erwartet:`-Kopf),
   ausführen mit `crescc test tests` im Repo-Wurzelverzeichnis. t04 prüft MySQL ohne Server.
 - `integration/mysql`: Prüfprogramm gegen einen echten Server (Umgebungsvariablen
   `CRESSQL_MYSQL_*`, siehe README), `crescc run integration/mysql`.
 
 ## Stand (07.12.2026)
+- Version 0.3.0 (M35 von crescc): `nativeLibraries` statt `native/build.cmd` und `build.sh`,
+  ein Aufruf für den Verbindungsaufbau. t01–t04 bestehen unter Windows aus einem frischen Checkout
+  mit `crescc test tests`, `crescc test --interp tests` und `cresc test tests`. `csq_my_connect`
+  ist gegen einen echten Server noch nicht gelaufen (`integration/mysql`).
 - Version 0.2.0: MySQL/MariaDB-Treiber dazu. t01–t04 bestehen unter Windows nativ und mit
   `--interp`; `integration/mysql` besteht nativ und mit `--interp` gegen MariaDB 11.4.14
   (Windows-ZIP, libmariadb.dll). Nicht getestet: Oracle-MySQL-Server und libmysql.dll, Linux und
@@ -40,8 +44,7 @@ Sprache und Compiler: `C:\Users\Bernhard\claude\r++` (Spezifikation dort, v. a.
   unter Linux liefen zuvor nur t01/t02.
 - README.md / README.de.md, .gitignore und erster Commit erledigt.
 - Offen: vor dem Veröffentlichen den Paketnamen klären (siehe oben); t03 unter Linux
-  noch nicht ausgeführt. `crescc fmt --check` bemängelt in `Sqlite.cres` und `Mysql.cres` nur
-  `extern("…")` (der Formatierer will `extern ("…")`).
+  noch nicht ausgeführt. `crescc fmt --check` ist seit M35 ohne Befund (`extern("…")`).
 
 ## Behobener crescc-Fehler (gefunden und behoben 07.12.2026)
 `crescc test` (parallel) baut Laufzeittests, deren Dateien „timeout“, „sleep“, „Duration“ …

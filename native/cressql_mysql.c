@@ -20,8 +20,8 @@
  * werden immer ganz zum Client geholt (store_result), damit mehrere Abfragen einer Verbindung
  * gleichzeitig offen sein können.
  *
- * Bauen: native/build.sh bzw. native\build.cmd; es werden weder Header noch Bibliotheken von
- * MySQL gebraucht.
+ * Bauen: Der Cres-Compiler übersetzt diese Datei mit (nativeLibraries in cres.yaml); es werden
+ * weder Header noch Bibliotheken von MySQL gebraucht.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -330,8 +330,8 @@ static void csq_my_release(CsqMy *c) {
 
 /* Legt eine Verbindung an, noch ohne sie aufzubauen; lädt dazu die Client-Bibliothek.
  * library: Dateiname oder Pfad, leer = suchen. Gibt immer ein Handle zurück (außer bei
- * Speichermangel); fehlt die Bibliothek, meldet csq_my_errcode das. Weiter mit csq_my_set_*
- * und csq_my_real_connect (der Interpreter von crescc übergibt höchstens 12 Argumente). */
+ * Speichermangel); fehlt die Bibliothek, meldet csq_my_errcode das. Weiter mit
+ * csq_my_connect. */
 CSQ_API void *csq_my_init(const char *library) {
     CsqMy *c = (CsqMy *)calloc(1, sizeof(CsqMy));
     if (c == NULL) {
@@ -358,8 +358,8 @@ static bool csq_my_require_unconnected(CsqMy *c) {
 }
 
 /* Zeitgrenzen in Sekunden; 0 = Standard */
-CSQ_API int32_t csq_my_set_timeouts(void *h, int32_t connect_timeout, int32_t read_timeout,
-                                    int32_t write_timeout) {
+static int32_t csq_my_set_timeouts(void *h, int32_t connect_timeout, int32_t read_timeout,
+                                   int32_t write_timeout) {
     CsqMy *c = (CsqMy *)h;
     if (!csq_my_require_unconnected(c)) {
         return c->rc;
@@ -382,7 +382,7 @@ CSQ_API int32_t csq_my_set_timeouts(void *h, int32_t connect_timeout, int32_t re
 
 /* Textoption: 1 = Zeichensatz (MYSQL_SET_CHARSET_NAME), 2 = Anweisung nach dem Verbinden
  * (MYSQL_INIT_COMMAND). Leerer Text ändert nichts. */
-CSQ_API int32_t csq_my_set_text_option(void *h, int32_t which, const char *value) {
+static int32_t csq_my_set_text_option(void *h, int32_t which, const char *value) {
     CsqMy *c = (CsqMy *)h;
     if (!csq_my_require_unconnected(c)) {
         return c->rc;
@@ -401,9 +401,9 @@ CSQ_API int32_t csq_my_set_text_option(void *h, int32_t which, const char *value
 /* Baut die Verbindung auf: 0 oder ein Fehlercode (csq_my_errmsg). Leere Texte gelten als nicht
  * angegeben, port 0 als Standard. flags: 1 = CLIENT_FOUND_ROWS, 2 = mehrere Anweisungen in
  * csq_my_exec, 4 = Kompression. Scheitert es, ist das Handle danach geschlossen. */
-CSQ_API int32_t csq_my_real_connect(void *h, const char *host, const char *user,
-                                    const char *password, const char *database, int32_t port,
-                                    const char *socket, int32_t flags) {
+static int32_t csq_my_real_connect(void *h, const char *host, const char *user,
+                                   const char *password, const char *database, int32_t port,
+                                   const char *socket, int32_t flags) {
     CsqMy *c = (CsqMy *)h;
     if (!csq_my_require_unconnected(c)) {
         return c->rc;
@@ -429,6 +429,30 @@ CSQ_API int32_t csq_my_real_connect(void *h, const char *host, const char *user,
     c->connected = true;
     csq_my_set(c, 0, NULL);
     return 0;
+}
+
+/* Stellt die Verbindung ein und baut sie auf, in einem Aufruf: Zeitgrenzen, Zeichensatz, Anweisung
+ * nach dem Verbinden, dann csq_my_real_connect. 0 oder ein Fehlercode (csq_my_errmsg). */
+CSQ_API int32_t csq_my_connect(void *h, int32_t connect_timeout, int32_t read_timeout,
+                               int32_t write_timeout, const char *charset, const char *init_command,
+                               const char *host, const char *user, const char *password,
+                               const char *database, int32_t port, const char *socket,
+                               int32_t flags) {
+    CsqMy *c = (CsqMy *)h;
+    if (c->rc != 0) {
+        return c->rc;
+    }
+    int32_t rc = csq_my_set_timeouts(h, connect_timeout, read_timeout, write_timeout);
+    if (rc == 0) {
+        rc = csq_my_set_text_option(h, 1, charset);
+    }
+    if (rc == 0) {
+        rc = csq_my_set_text_option(h, 2, init_command);
+    }
+    if (rc == 0) {
+        rc = csq_my_real_connect(h, host, user, password, database, port, socket, flags);
+    }
+    return rc;
 }
 
 /* Schließt die Verbindung. Noch lebende Anweisungen bleiben gültige Handles, melden aber

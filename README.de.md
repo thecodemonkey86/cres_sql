@@ -72,14 +72,11 @@ dependencies:
     allowNative: true
 ```
 
-## Die native Brücke bauen
+## Die native Brücke
 
-Die Treiber rufen die C-Brücken `native/cressql_sqlite.c` und `native/cressql_mysql.c` über `extern("cressql_sqlite")` bzw. `extern("cressql_mysql")` auf. Sie werden einmal gebaut, bevor ein Programm mit der Bibliothek übersetzt wird; das Ergebnis liegt in `native/build/`, das `cres.yaml` als `nativePaths` nennt.
+Die Treiber rufen die C-Brücken `native/cressql_sqlite.c` und `native/cressql_mysql.c` über `extern("cressql_sqlite")` bzw. `extern("cressql_mysql")` auf. `cres.yaml` nennt beide unter `nativeLibraries` mit ihren Quellen; der Cres-Compiler übersetzt sie mit, wenn er ein Programm baut oder ausführt, das die Bibliothek benutzt (crescc ab M35). Einen eigenen Bauschritt gibt es nicht; nötig ist der C-Compiler, den `crescc build` ohnehin braucht (MSVC unter Windows, sonst `cc`).
 
-- Windows (MSVC, x64): `native\build.cmd` erzeugt `cressql_sqlite.dll` und `cressql_mysql.dll`. Ist `cl` nicht im Suchpfad, wird die Umgebung von Visual Studio über `vswhere` geladen.
-- Linux und macOS: `native/build.sh` erzeugt `libcressql_sqlite.so` und `libcressql_mysql.so` bzw. `.dylib` (Compiler `$CC`, sonst `cc`).
-
-Liegt die SQLite-Amalgamation in `native/sqlite/` (`sqlite3.c`, `sqlite3.h`), wird sie mit übersetzt. Sonst bindet die Brücke gegen die SQLite des Systems: `winsqlite3.dll` ab Windows 10 (Header und Importbibliothek aus dem Windows SDK), `libsqlite3` unter Linux und macOS. Die MySQL-Brücke braucht beim Bauen weder Header noch Bibliotheken von MySQL.
+SQLite selbst kommt vom System: `winsqlite3.dll` ab Windows 10 (Header und Importbibliothek aus dem Windows SDK), `libsqlite3.so.0` unter Linux, `libsqlite3` unter macOS. Die MySQL-Brücke braucht beim Bauen weder Header noch Bibliotheken von MySQL; sie lädt `libmariadb` bzw. `libmysql` erst beim Verbinden.
 
 ## Tests
 

@@ -21,10 +21,9 @@ extern("cressql_mysql") handle MysqlStmt(csq_my_stmt_free);
 extern("cressql_mysql") class MysqlC {
 public:
     static own MysqlDb? csq_my_init(string library);
-    static i32 csq_my_set_timeouts(mut MysqlDb db, i32 connectTimeout, i32 readTimeout, i32 writeTimeout);
-    static i32 csq_my_set_text_option(mut MysqlDb db, i32 which, string value);
-    static i32 csq_my_real_connect(mut MysqlDb db, string host, string user, string password,
-        string database, i32 port, string socket, i32 flags);
+    static i32 csq_my_connect(mut MysqlDb db, i32 connectTimeout, i32 readTimeout, i32 writeTimeout, string charset,
+        string initCommand, string host, string user, string password, string database, i32 port, string socket,
+        i32 flags);
     static void csq_my_close(mut MysqlDb db);
     static bool csq_my_is_open(MysqlDb db);
     static i32 csq_my_errcode(MysqlDb db);
@@ -534,20 +533,8 @@ public:
             throw new SqlException(SqlErrorType::Connection, "out of memory", 2008, "");
         }
         string where = options.hostName == "" ? "localhost" : options.hostName;
-        i32 rc = MysqlC::csq_my_errcode(h);
-        if (rc == 0) {
-            rc = MysqlC::csq_my_set_timeouts(mut h, connectTimeout, readTimeout, writeTimeout);
-        }
-        if (rc == 0) {
-            rc = MysqlC::csq_my_set_text_option(mut h, 1, charset);
-        }
-        if (rc == 0) {
-            rc = MysqlC::csq_my_set_text_option(mut h, 2, initCommand);
-        }
-        if (rc == 0) {
-            rc = MysqlC::csq_my_real_connect(mut h, options.hostName, options.userName, options.password,
-                options.databaseName, port, socket, flags);
-        }
+        i32 rc = MysqlC::csq_my_connect(mut h, connectTimeout, readTimeout, writeTimeout, charset, initCommand,
+            options.hostName, options.userName, options.password, options.databaseName, port, socket, flags);
         if (rc != 0) {
             throw new SqlException(SqlErrorType::Connection, MysqlC::csq_my_errmsg(h) + " (" + where + ")", rc, "");
         }

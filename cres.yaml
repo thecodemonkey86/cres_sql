@@ -1,8 +1,19 @@
 name: creslib.sql
-version: 0.2.0
+version: 0.3.0
 type: library
 sources:
   - src
 native: true
-nativePaths:
-  - native/build
+# Die C-Brücken baut der Compiler mit (R-15.20). SQLite selbst kommt vom System: winsqlite3.dll
+# unter Windows (Windows SDK), libsqlite3 unter Linux und macOS.
+nativeLibraries:
+  - name: cressql_sqlite
+    sources: [native/cressql_sqlite.c]
+    definesWindows: [CSQ_WINSQLITE]
+    definesMacos: [CSQ_HAVE_SQLITE3_H]
+    libsWindows: [winsqlite3]
+    libsLinux: [":libsqlite3.so.0"]
+    libsMacos: [sqlite3]
+  - name: cressql_mysql
+    sources: [native/cressql_mysql.c]
+    libsLinux: [dl]

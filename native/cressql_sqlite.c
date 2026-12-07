@@ -10,9 +10,9 @@
  *   - Fehler werden in der Verbindung gemerkt und mit csq_db_errcode/csq_db_errmsg abgefragt;
  *   - BLOB-Spalten werden in einen von Cres bereitgestellten Puffer kopiert.
  *
- * Bauen: native/build.sh (Linux, macOS) oder native\build.cmd (Windows). Liegt die
- * SQLite-Amalgamation unter native/sqlite/ (sqlite3.c, sqlite3.h), wird sie mit
- * eingebunden; sonst wird gegen die SQLite-Bibliothek des Systems gebunden.
+ * Bauen: Der Cres-Compiler übersetzt diese Datei mit (nativeLibraries in cres.yaml) und bindet
+ * gegen die SQLite-Bibliothek des Systems; CSQ_HAVE_SQLITE3_H nimmt deren sqlite3.h, CSQ_WINSQLITE
+ * die SQLite von Windows, sonst gelten die Deklarationen unten.
  */
 #include <stdbool.h>
 #include <stddef.h>
