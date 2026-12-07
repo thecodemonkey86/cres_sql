@@ -22,9 +22,11 @@ export enum SqlTableType { Tables, Views, SystemTables, AllTables }
 // Verbindungsdaten (entspricht setDatabaseName, setHostName, … und setConnectOptions)
 export class SqlConnectOptions {
 public:
-    // Datei, ":memory:" oder URI bei SQLite; Name der Datenbank bei Servern
+    // Datei, ":memory:" oder URI bei SQLite; Name der Datenbank bei Servern (darf leer sein)
     string databaseName;
+    // Server; leer = localhost
     string hostName = "";
+    // -1 = Standard des Treibers
     i32 port = -1;
     string userName = "";
     string password = "";
@@ -33,7 +35,7 @@ public:
     bool readOnly = false;
     // fehlende Datenbank anlegen (SQLite)
     bool create = true;
-    // so lange auf eine gesperrte Datenbank warten
+    // so lange auf eine gesperrte Datenbank warten (SQLite)
     i32 busyTimeoutMillis = 5000;
 
     constructor(string databaseName) { this.databaseName = databaseName; }

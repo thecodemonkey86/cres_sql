@@ -1,0 +1,12 @@
+# Test creslib.sql – MySQL-Treiber ohne Server: Namen, Optionen, fehlende Client-Bibliothek, Typen.
+# Erwartet: Ausgabe "drivers: mysql, sqlite\navailable: true true true false\nunknown option: Connection true\nbad number: Connection true\nno library: Connection 2000 true\ntypes: Integer Text Real Blob Text Blob Integer Null\nescaped: `a``b` `x`"; Exit-Code 0
+name: app
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+dependencies:
+  - name: creslib.sql
+    path: ../../../../..
+    allowNative: true

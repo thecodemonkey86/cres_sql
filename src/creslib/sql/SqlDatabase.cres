@@ -4,6 +4,7 @@
 package creslib.sql;
 
 using cres.core.ArgumentException;
+using creslib.sql.mysql.MysqlDriver;
 using creslib.sql.sqlite.SqliteDriver;
 
 export class SqlDatabase {
@@ -16,25 +17,36 @@ private:
         this.options = options;
     }
 
+    static bool isSqlite(string n) { return n == "sqlite" || n == "sqlite3" || n == "qsqlite"; }
+
+    static bool isMysql(string n) {
+        return n == "mysql" || n == "qmysql" || n == "mariadb" || n == "qmariadb";
+    }
+
     static own SqlDriver createDriver(string name) {
         string n = name.toLower();
-        if (n == "sqlite" || n == "sqlite3" || n == "qsqlite") {
+        if (SqlDatabase::isSqlite(n)) {
             return new SqliteDriver();
+        }
+        if (SqlDatabase::isMysql(n)) {
+            return new MysqlDriver();
         }
         throw new SqlException(SqlErrorType::Connection, "unknown SQL driver '" + name + "'", 0, "");
     }
 
 public:
     // Namen der eingebauten Treiber (QSqlDatabase::drivers)
-    static string[] drivers() { return ["sqlite"]; }
+    static string[] drivers() { return ["mysql", "sqlite"]; }
 
+    // ob es einen eingebauten Treiber dieses Namens gibt. Für "mysql" heißt das nicht, dass die
+    // Client-Bibliothek installiert ist: das zeigt sich erst beim Verbinden.
     static bool isDriverAvailable(string name) {
         string n = name.toLower();
-        return n == "sqlite" || n == "sqlite3" || n == "qsqlite";
+        return SqlDatabase::isSqlite(n) || SqlDatabase::isMysql(n);
     }
 
-    // öffnet eine Verbindung mit einem eingebauten Treiber ("sqlite"; Qt-Namen wie
-    // "QSQLITE" gehen auch). Wirft SqlException, wenn das nicht gelingt.
+    // öffnet eine Verbindung mit einem eingebauten Treiber ("sqlite", "mysql"; "mariadb" und
+    // Qt-Namen wie "QSQLITE" oder "QMYSQL" gehen auch). Wirft SqlException, wenn das nicht gelingt.
     static own SqlDatabase open(string driverName, string databaseName) {
         return SqlDatabase::open(driverName, new SqlConnectOptions(databaseName));
     }

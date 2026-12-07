@@ -1,0 +1,294 @@
+using cres.core.ArgumentException;
+using cres.env.Env;
+using creslib.sql.SqlConnectOptions;
+using creslib.sql.SqlDatabase;
+using creslib.sql.SqlErrorType;
+using creslib.sql.SqlException;
+using creslib.sql.SqlQuery;
+using creslib.sql.SqlRecord;
+using creslib.sql.SqlTableType;
+using creslib.sql.SqlType;
+using creslib.sql.SqlValue;
+using creslib.sql.mysql.MysqlDriver;
+
+class Check {
+public:
+    i64 failures = 0;
+
+    constructor() { }
+
+    void that(string what, string got, string expected) mut {
+        if (got == expected) {
+            print(what + ": " + got + " ok");
+        } else {
+            print(what + ": " + got + " FAIL (expected " + expected + ")");
+            failures++;
+        }
+    }
+
+    static string b(bool v) { return v ? "true" : "false"; }
+
+    static string env(string name, string fallback) {
+        string? v = Env::get(name);
+        if (v == null || v == "") {
+            return fallback;
+        }
+        return v;
+    }
+
+    static string type(SqlType t) {
+        switch (t) {
+            case SqlType::Null: return "Null";
+            case SqlType::Boolean: return "Boolean";
+            case SqlType::Integer: return "Integer";
+            case SqlType::Real: return "Real";
+            case SqlType::Text: return "Text";
+            default: return "Blob";
+        }
+    }
+
+    static string errorType(SqlErrorType t) {
+        switch (t) {
+            case SqlErrorType::Connection: return "Connection";
+            case SqlErrorType::Statement: return "Statement";
+            case SqlErrorType::Transaction: return "Transaction";
+            default: return "Unknown";
+        }
+    }
+
+    static byte[] bytes(i64 n) {
+        byte[] out = [];
+        for (i64 i = 0; i < n; i++) {
+            out.push(cast<byte>(cast<ui8>(i % 256)));
+        }
+        return out;
+    }
+
+    static i64 count(mut SqlDatabase db, string table) {
+        SqlQuery q = db.query("SELECT COUNT(*) FROM " + table);
+        discard q.next();
+        return q.value(0).toInt() ?? -1;
+    }
+}
+
+i32 main(string[] args) {
+    Check c = new Check();
+    SqlConnectOptions o = new SqlConnectOptions(Check::env("CRESSQL_MYSQL_DATABASE", "cressql_test"));
+    o.hostName = Check::env("CRESSQL_MYSQL_HOST", "127.0.0.1");
+    o.port = i32::tryParse(Check::env("CRESSQL_MYSQL_PORT", "3306")) ?? 3306;
+    o.userName = Check::env("CRESSQL_MYSQL_USER", "root");
+    o.password = Check::env("CRESSQL_MYSQL_PASSWORD", "");
+    o.connectOptions = "MYSQL_OPT_CONNECT_TIMEOUT=5";
+    SqlDatabase db = SqlDatabase::open("mysql", o);
+    print("server " + db.version() + " via " + MysqlDriver::clientLibrary());
+    c.that("driver", db.driverName(), "mysql");
+    c.that("open", Check::b(db.isOpen()), "true");
+
+    // mehrere Anweisungen in einem exec
+    discard db.exec("DROP TABLE IF EXISTS cressql_person, cressql_item; DROP VIEW IF EXISTS cressql_adults;"
+        + "CREATE TABLE cressql_person (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(40) NOT NULL, "
+        + "age INT, height DOUBLE, active BOOLEAN) ENGINE=InnoDB");
+    discard db.exec("CREATE VIEW cressql_adults AS SELECT name FROM cressql_person WHERE age >= 18");
+
+    SqlQuery ins = db.prepare("INSERT INTO cressql_person (name, age, height, active) VALUES (:name, :age, :height, :active)");
+    c.that("parameters", ins.parameterCount().toString(), "4");
+    ins.bindValue(":name", "Ada");
+    ins.bindValue(":age", 36);
+    ins.bindValue("height", 1.70);
+    ins.bindValue("active", true);
+    ins.exec();
+    c.that("insert id 1", ins.lastInsertId().toString(), "1");
+    c.that("affected", ins.numRowsAffected().toString(), "1");
+    ins.bindValue(":name", "Bob");
+    ins.bindValue(":age", 17);
+    ins.bindNull(":height");
+    ins.bindValue(":active", SqlValue::ofNull());
+    ins.exec();
+    ins.bindValue(":name", "Cy");
+    ins.bindValue(":age", 52);
+    ins.bindValue(":height", 1.81);
+    ins.bindValue(":active", false);
+    ins.exec();
+    c.that("insert id 3", ins.lastInsertId().toString(), "3");
+
+    SqlQuery q = db.query("SELECT id, name, age, height, active FROM cressql_person ORDER BY id");
+    c.that("size", (q.size() ?? -1).toString(), "3");
+    string[] rows = [];
+    while (q.next()) {
+        rows.push(q.value(0).toString() + " " + (q.value("NAME").toText() ?? "") + " " + q.value(2).toString() + " "
+            + q.value(3).toString() + " " + q.value(4).toString());
+    }
+    c.that("rows", string::join("; ", rows), "1 Ada 36 1.7 1; 2 Bob 17 NULL NULL; 3 Cy 52 1.81 0");
+    SqlRecord qr = q.record();
+    c.that("query columns", qr.field(0).declaredType + " " + Check::type(qr.field(0).type) + " "
+        + Check::b(qr.field(0).primaryKey) + " " + Check::b(qr.field(0).autoValue) + " " + qr.field(1).declaredType + " "
+        + Check::b(qr.field(1).required) + " " + qr.field(1).tableName, "INT Integer true true VARCHAR true cressql_person");
+
+    SqlQuery adults = db.prepare("SELECT name FROM cressql_person WHERE age >= ? AND name <> '?:x' ORDER BY name");
+    c.that("positional parameters", adults.parameterCount().toString(), "1");
+    adults.addBindValue(18);
+    adults.exec();
+    string[] names = [];
+    while (adults.next()) {
+        names.push(adults.value(0).toText() ?? "");
+    }
+    c.that("adults", string::join(", ", names), "Ada, Cy");
+
+    SqlQuery same = db.prepare("SELECT COUNT(*) FROM cressql_person WHERE age > :min OR (height IS NULL AND age > :min - 20) # :ignored");
+    c.that("repeated name", same.parameterCount().toString(), "1");
+    same.bindValue(":min", 30);
+    same.exec();
+    discard same.next();
+    c.that("repeated value", same.value(0).toString(), "3");
+
+    SqlQuery upd = db.prepare("UPDATE cressql_person SET active = :a WHERE age > :age");
+    upd.bindValue(":a", true);
+    upd.bindValue(":age", 18);
+    upd.exec();
+    c.that("updated (found rows)", upd.numRowsAffected().toString(), "2");
+    c.that("exec affected", db.exec("DELETE FROM cressql_person WHERE name = 'nobody'").toString(), "0");
+
+    c.that("tables", string::join(",", db.tables()).contains("cressql_person") ? "found" : "missing", "found");
+    c.that("views", string::join(",", db.tables(SqlTableType::Views)), "cressql_adults");
+    SqlRecord rec = db.record("cressql_person");
+    string[] fields = [];
+    for (i64 i = 0; i < rec.count(); i++) {
+        // MariaDB und MySQL 5.7 nennen die Anzeigebreite ("INT(11)"), MySQL 8 nicht
+        string s = rec.field(i).name + " " + rec.field(i).declaredType.replace("INT(11)", "INT") + " "
+            + Check::type(rec.field(i).type);
+        if (rec.field(i).primaryKey) {
+            s = s + " pk";
+        }
+        if (rec.field(i).autoValue) {
+            s = s + " auto";
+        }
+        if (rec.field(i).required) {
+            s = s + " required";
+        }
+        fields.push(s);
+    }
+    c.that("record", string::join(", ", fields),
+        "id INT Integer pk auto required, name VARCHAR(40) Text required, age INT Integer, height DOUBLE Real, active TINYINT(1) Integer");
+    try {
+        SqlRecord none = db.record("cressql_none");
+        c.that("missing table", "found", "ArgumentException");
+    } catch (ArgumentException e) {
+        c.that("missing table", "ArgumentException", "ArgumentException");
+    }
+
+    // Werte: BLOB, langer Text, große Zahlen, DECIMAL, Datum
+    discard db.exec("CREATE TABLE cressql_item (id INT PRIMARY KEY, data LONGBLOB, note TEXT, big BIGINT UNSIGNED, "
+        + "price DECIMAL(10,2), day DATE, at DATETIME, flags BIT(8), code CHAR(3) UNIQUE)");
+    byte[] small = Check::bytes(3);
+    byte[] large = Check::bytes(70000);
+    string longText = "";
+    for (i64 i = 0; i < 100; i++) {
+        longText = longText + "grüße € ";
+    }
+    SqlQuery vi = db.prepare("INSERT INTO cressql_item VALUES (?, ?, ?, ?, ?, ?, ?, b'101', ?)");
+    vi.addBindValue(1);
+    vi.addBindValue(SqlValue::ofBlob(small));
+    vi.addBindValue(longText);
+    vi.addBindValue(i64::MAX);
+    vi.addBindValue("1.5");
+    vi.addBindValue("2026-12-07");
+    vi.addBindValue("2026-12-07 13:45:00");
+    vi.addBindValue("abc");
+    vi.exec();
+    vi.addBindValue(2);
+    vi.addBindValue(SqlValue::ofBlob(large));
+    vi.addBindValue(SqlValue::ofBlob(Check::bytes(0)));
+    vi.addBindValue(SqlValue::ofNull());
+    vi.addBindValue(2.25);
+    vi.addBindValue(SqlValue::ofNull());
+    vi.addBindValue(SqlValue::ofNull());
+    vi.addBindValue("def");
+    vi.exec();
+    discard db.exec("UPDATE cressql_item SET big = big * 2 + 1 WHERE id = 1");
+
+    SqlQuery vq = db.query("SELECT id, data, note, big, price, day, at, flags FROM cressql_item ORDER BY id");
+    discard vq.next();
+    c.that("small blob", Check::b(vq.value(1) == SqlValue::ofBlob(small)) + " " + Check::type(vq.value(1).type()), "true Blob");
+    c.that("long text", Check::b((vq.value(2).toText() ?? "") == longText), "true");
+    c.that("unsigned max", vq.value(3).toString(), "'18446744073709551615'");
+    c.that("decimal", vq.value(4).toString(), "'1.50'");
+    c.that("date", vq.value(5).toText() ?? "NULL", "2026-12-07");
+    c.that("datetime", vq.value(6).toText() ?? "NULL", "2026-12-07 13:45:00");
+    c.that("bit", vq.value(7).toString(), "5");
+    discard vq.next();
+    byte[]? back = vq.value(1).toBlob();
+    c.that("large blob", (back == null ? -1 : back.length).toString() + " " + Check::b(vq.value(1) == SqlValue::ofBlob(large)), "70000 true");
+    c.that("empty text", vq.value(2).toString() + " " + vq.value(3).toString() + " " + vq.value(4).toString(), "'' NULL '2.25'");
+    c.that("next after end", Check::b(vq.next()), "false");
+
+    SqlQuery expr = db.query("SELECT 1 + 1, 2.5e0, 'x', NULL, CAST(X'00FF' AS BINARY)");
+    discard expr.next();
+    c.that("expressions", expr.value(0).toString() + " " + expr.value(1).toString() + " " + expr.value(2).toString() + " "
+        + expr.value(3).toString() + " " + expr.value(4).toString(), "2 2.5 'x' NULL x'00ff'");
+
+    // Fehler
+    try {
+        SqlQuery bad = db.prepare("SELEC * FROM cressql_item");
+        c.that("syntax", "no error", "Statement 1064");
+    } catch (SqlException e) {
+        c.that("syntax", Check::errorType(e.type) + " " + e.nativeCode.toString(), "Statement 1064");
+    }
+    try {
+        SqlQuery dup = db.prepare("INSERT INTO cressql_item (id, code) VALUES (?, ?)");
+        dup.addBindValue(3);
+        dup.addBindValue("abc");
+        dup.exec();
+        c.that("duplicate", "no error", "Statement 1062");
+    } catch (SqlException e) {
+        c.that("duplicate", Check::errorType(e.type) + " " + e.nativeCode.toString(), "Statement 1062");
+    }
+    try {
+        discard db.exec("INSERT INTO cressql_item (id) VALUES (10); INSERT INTO cressql_nowhere VALUES (1); INSERT INTO cressql_item (id) VALUES (11)");
+        c.that("exec error", "no error", "Statement 1146");
+    } catch (SqlException e) {
+        c.that("exec error", Check::errorType(e.type) + " " + e.nativeCode.toString(), "Statement 1146");
+    }
+    c.that("after exec error", Check::count(mut db, "cressql_item").toString(), "3");
+
+    // Transaktionen
+    try {
+        db.transact((mut SqlDatabase t) => {
+            discard t.exec("INSERT INTO cressql_item (id) VALUES (20)");
+            throw new ArgumentException("abort");
+        });
+    } catch (ArgumentException e) {
+    }
+    c.that("rolled back", Check::count(mut db, "cressql_item").toString() + " " + Check::b(db.inTransaction()), "3 false");
+    db.transaction();
+    discard db.exec("INSERT INTO cressql_item (id) VALUES (21)");
+    c.that("in transaction", Check::b(db.inTransaction()), "true");
+    db.commit();
+    c.that("committed", Check::count(mut db, "cressql_item").toString(), "4");
+
+    // Statement, das MySQL nicht vorbereiten kann (Textprotokoll)
+    SqlQuery direct = db.query("SHOW TABLES LIKE 'cressql_person'");
+    discard direct.next();
+    c.that("show tables", direct.value(0).toText() ?? "NULL", "cressql_person");
+
+    // offene Abfragen nach close
+    SqlQuery open = db.query("SELECT id FROM cressql_item ORDER BY id");
+    discard db.exec("DROP VIEW cressql_adults");
+    discard db.exec("DROP TABLE cressql_person, cressql_item");
+    db.close();
+    c.that("closed", Check::b(db.isOpen()), "false");
+    // MySQL hängt vorbereitete Anweisungen beim Schließen ab: auch gepufferte Zeilen sind weg
+    try {
+        discard open.next();
+        c.that("read after close", "no error", "Statement 2006");
+    } catch (SqlException e) {
+        c.that("read after close", Check::errorType(e.type) + " " + e.nativeCode.toString(), "Statement 2006");
+    }
+    try {
+        open.exec();
+        c.that("exec after close", "no error", "Statement 2006");
+    } catch (SqlException e) {
+        c.that("exec after close", Check::errorType(e.type) + " " + e.nativeCode.toString(), "Statement 2006");
+    }
+    print(c.failures == 0 ? "all ok" : c.failures.toString() + " failed");
+    return cast<i32>(c.failures);
+}

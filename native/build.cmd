@@ -4,6 +4,8 @@ rem   native\build.cmd
 rem Liegt die SQLite-Amalgamation in native\sqlite\ (sqlite3.c und sqlite3.h), wird sie
 rem eingebunden; sonst wird gegen die SQLite von Windows gebunden (winsqlite3.dll, ab
 rem Windows 10; Header und winsqlite3.lib kommen aus dem Windows SDK).
+rem cressql_mysql.dll braucht beim Bauen nichts von MySQL: sie laedt libmysql.dll bzw.
+rem libmariadb.dll erst beim Verbinden.
 rem Ist cl nicht im Suchpfad, wird die Umgebung von Visual Studio ueber vswhere geladen.
 setlocal
 
@@ -31,6 +33,10 @@ if exist "%here%\sqlite\sqlite3.c" (
 )
 if errorlevel 1 exit /b 1
 echo Built %out%\cressql_sqlite.dll
+
+cl %flags% "%here%\cressql_mysql.c" /Fo"%out%\\" /Fe"%out%\cressql_mysql.dll"
+if errorlevel 1 exit /b 1
+echo Built %out%\cressql_mysql.dll
 exit /b 0
 
 :msvc

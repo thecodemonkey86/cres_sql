@@ -1,0 +1,17 @@
+# Prüfprogramm für den MySQL-Treiber gegen einen laufenden Server (MySQL oder MariaDB).
+# Kein Konformitätstest, weil es einen Server braucht. Verbindung über Umgebungsvariablen:
+#   CRESSQL_MYSQL_HOST (127.0.0.1), CRESSQL_MYSQL_PORT (3306), CRESSQL_MYSQL_USER (root),
+#   CRESSQL_MYSQL_PASSWORD (leer), CRESSQL_MYSQL_DATABASE (cressql_test, muss es geben)
+# Ausführen im Repo-Wurzelverzeichnis: crescc run integration/mysql
+# Das Programm legt Tabellen cressql_* an und löscht sie am Ende. Jede Zeile endet mit "ok"
+# oder "FAIL"; der Exit-Code ist die Anzahl der Fehlschläge.
+name: mysqlcheck
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+dependencies:
+  - name: creslib.sql
+    path: ../..
+    allowNative: true

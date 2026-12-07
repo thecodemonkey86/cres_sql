@@ -1,0 +1,688 @@
+// creslib.sql.mysql: Treiber für MySQL und MariaDB über die C-Brücke native/cressql_mysql.c.
+// Die Brücke lädt die Client-Bibliothek (libmysql bzw. libmariadb) erst beim Verbinden.
+package creslib.sql.mysql;
+
+using cres.text.StringBuilder;
+using creslib.sql.SqlConnectOptions;
+using creslib.sql.SqlDriver;
+using creslib.sql.SqlErrorType;
+using creslib.sql.SqlException;
+using creslib.sql.SqlFeature;
+using creslib.sql.SqlField;
+using creslib.sql.SqlRecord;
+using creslib.sql.SqlResult;
+using creslib.sql.SqlTableType;
+using creslib.sql.SqlType;
+using creslib.sql.SqlValue;
+
+extern("cressql_mysql") handle MysqlDb(csq_my_free);
+extern("cressql_mysql") handle MysqlStmt(csq_my_stmt_free);
+
+extern("cressql_mysql") class MysqlC {
+public:
+    static own MysqlDb? csq_my_init(string library);
+    static i32 csq_my_set_timeouts(mut MysqlDb db, i32 connectTimeout, i32 readTimeout, i32 writeTimeout);
+    static i32 csq_my_set_text_option(mut MysqlDb db, i32 which, string value);
+    static i32 csq_my_real_connect(mut MysqlDb db, string host, string user, string password,
+        string database, i32 port, string socket, i32 flags);
+    static void csq_my_close(mut MysqlDb db);
+    static bool csq_my_is_open(MysqlDb db);
+    static i32 csq_my_errcode(MysqlDb db);
+    static string csq_my_errmsg(MysqlDb db);
+    static i32 csq_my_exec(mut MysqlDb db, string sql);
+    static i64 csq_my_affected_rows(MysqlDb db);
+    static string csq_my_server_info(MysqlDb db);
+    static string csq_my_client_info();
+    static string csq_my_client_library();
+
+    static own MysqlStmt? csq_my_stmt_prepare(mut MysqlDb db, string sql);
+    static i32 csq_my_stmt_errcode(MysqlStmt s);
+    static string csq_my_stmt_errmsg(MysqlStmt s);
+    static i32 csq_my_stmt_param_count(MysqlStmt s);
+    static i32 csq_my_stmt_bind_null(mut MysqlStmt s, i32 index);
+    static i32 csq_my_stmt_bind_int64(mut MysqlStmt s, i32 index, i64 value);
+    static i32 csq_my_stmt_bind_double(mut MysqlStmt s, i32 index, f64 value);
+    static i32 csq_my_stmt_bind_text(mut MysqlStmt s, i32 index, string value);
+    static i32 csq_my_stmt_bind_blob(mut MysqlStmt s, i32 index, byte[] value);
+    static void csq_my_stmt_clear_bindings(mut MysqlStmt s);
+    static i32 csq_my_stmt_execute(mut MysqlStmt s);
+    static i32 csq_my_stmt_fetch(mut MysqlStmt s);
+    static void csq_my_stmt_free_result(mut MysqlStmt s);
+    static i64 csq_my_stmt_affected_rows(MysqlStmt s);
+    static i64 csq_my_stmt_insert_id(MysqlStmt s);
+    static i64 csq_my_stmt_num_rows(MysqlStmt s);
+    static i32 csq_my_stmt_column_count(MysqlStmt s);
+    static string csq_my_stmt_column_name(MysqlStmt s, i32 index);
+    static string csq_my_stmt_column_table(MysqlStmt s, i32 index);
+    static string csq_my_stmt_column_decltype(MysqlStmt s, i32 index);
+    static i32 csq_my_stmt_column_kind(MysqlStmt s, i32 index);
+    static i32 csq_my_stmt_column_flags(MysqlStmt s, i32 index);
+    static i32 csq_my_stmt_value_kind(MysqlStmt s, i32 index);
+    static i64 csq_my_stmt_value_int64(MysqlStmt s, i32 index);
+    static f64 csq_my_stmt_value_double(MysqlStmt s, i32 index);
+    static string csq_my_stmt_value_text(MysqlStmt s, i32 index);
+    static i64 csq_my_stmt_value_bytes(MysqlStmt s, i32 index);
+    static void csq_my_stmt_value_blob_copy(MysqlStmt s, i32 index, mut byte[] buffer);
+}
+
+class MysqlCodes {
+public:
+    static const i32 NO_DATA = 100;
+    // Arten von Werten in der Brücke
+    static const i32 KIND_INT = 1;
+    static const i32 KIND_REAL = 2;
+    static const i32 KIND_TEXT = 3;
+    static const i32 KIND_BLOB = 4;
+    // Bits von csq_my_stmt_column_flags
+    static const i32 NOT_NULL = 1;
+    static const i32 PRIMARY_KEY = 2;
+    static const i32 AUTO_INCREMENT = 512;
+}
+
+// Eine Anweisung mit benannten Platzhaltern (":name") umgeschrieben auf die Fragezeichen von
+// MySQL. Jedes "?" ist ein eigener Parameter; ein Name, der mehrfach vorkommt, ist einer.
+class MysqlSql {
+public:
+    // die Anweisung, wie sie an MySQL geht
+    string text = "";
+    // ein Eintrag je Parameter: der Name ohne ":" oder "" bei "?"
+    string[] names = [];
+    // ein Eintrag je "?" in text: der Parameter, zu dem es gehört
+    i64[] slots = [];
+
+    constructor() { }
+
+    static bool isNameStart(char c) { return c.isLetter() || c == '_'; }
+
+    static bool isNamePart(char c) { return c.isLetter() || c.isDigit() || c == '_'; }
+
+    static own MysqlSql parse(string sql) {
+        MysqlSql r = new MysqlSql();
+        StringBuilder sb = new StringBuilder();
+        i64 n = sql.length;
+        i64 i = 0;
+        while (i < n) {
+            char c = sql[i];
+            if (c == '\'' || c == '"' || c == '`') {
+                // Text oder Bezeichner in Anführungszeichen; '' und \' setzen ihn fort
+                sb.appendChar(c);
+                i++;
+                while (i < n) {
+                    char d = sql[i];
+                    sb.appendChar(d);
+                    i++;
+                    if (d == '\\' && c != '`' && i < n) {
+                        sb.appendChar(sql[i]);
+                        i++;
+                    } else if (d == c) {
+                        if (i < n && sql[i] == c) {
+                            sb.appendChar(c);
+                            i++;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            } else if (c == '#' || (c == '-' && i + 1 < n && sql[i + 1] == '-' && (i + 2 >= n || sql[i + 2].isWhitespace()))) {
+                // Kommentar bis zum Zeilenende
+                while (i < n && sql[i] != '\n') {
+                    sb.appendChar(sql[i]);
+                    i++;
+                }
+            } else if (c == '/' && i + 1 < n && sql[i + 1] == '*') {
+                sb.append("/*");
+                i += 2;
+                while (i < n && !(sql[i] == '*' && i + 1 < n && sql[i + 1] == '/')) {
+                    sb.appendChar(sql[i]);
+                    i++;
+                }
+                if (i < n) {
+                    sb.append("*/");
+                    i += 2;
+                }
+            } else if (c == '?') {
+                r.names.push("");
+                r.slots.push(r.names.length - 1);
+                sb.appendChar('?');
+                i++;
+            } else if (c == ':' && i + 1 < n && MysqlSql::isNameStart(sql[i + 1]) && (i == 0 || sql[i - 1] != ':')) {
+                i64 start = i + 1;
+                i = start;
+                while (i < n && MysqlSql::isNamePart(sql[i])) {
+                    i++;
+                }
+                string name = sql.substring(start, i);
+                i64? found = r.indexOf(name);
+                if (found == null) {
+                    r.names.push(name);
+                    r.slots.push(r.names.length - 1);
+                } else {
+                    r.slots.push(found);
+                }
+                sb.appendChar('?');
+            } else {
+                sb.appendChar(c);
+                i++;
+            }
+        }
+        r.text = sb.toString();
+        return r;
+    }
+
+    // Parameter mit diesem Namen (mit oder ohne ":", "@", "$"); null, wenn es ihn nicht gibt
+    i64? indexOf(string name) {
+        string wanted = name;
+        if (wanted != "" && (wanted[0] == ':' || wanted[0] == '@' || wanted[0] == '$')) {
+            wanted = wanted.substring(1, wanted.length);
+        }
+        if (wanted == "") {
+            return null;
+        }
+        for (i64 k = 0; k < names.length; k++) {
+            if (names[k] == wanted) {
+                return k;
+            }
+        }
+        return null;
+    }
+}
+
+// Ergebnis einer vorbereiteten Anweisung
+class MysqlResult : SqlResult {
+private:
+    // null für eine leere Anweisung
+    MysqlStmt? stmt;
+    string sql;
+    MysqlSql parsed;
+    bool hasRows = false;
+    i64 changes = 0;
+    i64 insertId = 0;
+    i64 rows = 0;
+
+    SqlException failure(string what) {
+        ref MysqlStmt? s = this.stmt;
+        if (s == null) {
+            return new SqlException(SqlErrorType::Statement, what, 0, sql);
+        }
+        i32 code = MysqlC::csq_my_stmt_errcode(s);
+        string text = MysqlC::csq_my_stmt_errmsg(s);
+        return new SqlException(SqlErrorType::Statement, text == "" ? what : text, code, sql);
+    }
+
+    void check(i32 rc) {
+        if (rc != 0) {
+            throw failure("MySQL error " + rc.toString());
+        }
+    }
+
+public:
+    constructor(own MysqlStmt? stmt, string sql, own MysqlSql parsed) {
+        this.stmt = stmt;
+        this.sql = sql;
+        this.parsed = parsed;
+    }
+
+    override i64 parameterCount() {
+        ref MysqlStmt? s = this.stmt;
+        if (s == null) {
+            return 0;
+        }
+        return parsed.names.length;
+    }
+
+    override i64? parameterIndex(string name) {
+        ref MysqlStmt? s = this.stmt;
+        if (s == null) {
+            return null;
+        }
+        return parsed.indexOf(name);
+    }
+
+    override void bind(i64 index, SqlValue value) mut {
+        ref mut MysqlStmt? s = mut this.stmt;
+        if (s == null) {
+            throw failure("statement has no placeholders");
+        }
+        for (i64 k = 0; k < parsed.slots.length; k++) {
+            if (parsed.slots[k] != index) {
+                continue;
+            }
+            i32 i = cast<i32>(k);
+            i32 rc = 0;
+            switch (value.type()) {
+                case SqlType::Null: rc = MysqlC::csq_my_stmt_bind_null(mut s, i); break;
+                case SqlType::Boolean: rc = MysqlC::csq_my_stmt_bind_int64(mut s, i, value.rawInt()); break;
+                case SqlType::Integer: rc = MysqlC::csq_my_stmt_bind_int64(mut s, i, value.rawInt()); break;
+                case SqlType::Real: rc = MysqlC::csq_my_stmt_bind_double(mut s, i, value.rawReal()); break;
+                case SqlType::Text: rc = MysqlC::csq_my_stmt_bind_text(mut s, i, value.rawText()); break;
+                default: rc = MysqlC::csq_my_stmt_bind_blob(mut s, i, value.rawBlob()); break;
+            }
+            check(rc);
+        }
+    }
+
+    override void clearBindings() mut {
+        ref mut MysqlStmt? s = mut this.stmt;
+        if (s != null) {
+            MysqlC::csq_my_stmt_free_result(mut s);
+            MysqlC::csq_my_stmt_clear_bindings(mut s);
+        }
+        hasRows = false;
+    }
+
+    override bool exec() mut {
+        ref mut MysqlStmt? s = mut this.stmt;
+        if (s == null) {
+            hasRows = false;
+            changes = 0;
+            return false;
+        }
+        check(MysqlC::csq_my_stmt_execute(mut s));
+        changes = MysqlC::csq_my_stmt_affected_rows(s);
+        insertId = MysqlC::csq_my_stmt_insert_id(s);
+        hasRows = MysqlC::csq_my_stmt_column_count(s) > 0;
+        rows = MysqlC::csq_my_stmt_num_rows(s);
+        return hasRows;
+    }
+
+    override bool fetchNext() mut {
+        ref mut MysqlStmt? s = mut this.stmt;
+        if (s == null || !hasRows) {
+            return false;
+        }
+        i32 rc = MysqlC::csq_my_stmt_fetch(mut s);
+        if (rc == 0) {
+            return true;
+        }
+        if (rc != MysqlCodes::NO_DATA) {
+            throw failure("fetch failed");
+        }
+        return false;
+    }
+
+    override i64 columnCount() {
+        ref MysqlStmt? s = this.stmt;
+        if (s == null) {
+            return 0;
+        }
+        return cast<i64>(MysqlC::csq_my_stmt_column_count(s));
+    }
+
+    override own SqlField column(i64 index) {
+        ref MysqlStmt? s = this.stmt;
+        if (s == null) {
+            fail("statement has no columns");
+        }
+        i32 i = cast<i32>(index);
+        SqlType type = SqlType::Null;
+        switch (MysqlC::csq_my_stmt_column_kind(s, i)) {
+            case 1: type = SqlType::Integer; break;
+            case 2: type = SqlType::Real; break;
+            case 3: type = SqlType::Text; break;
+            case 4: type = SqlType::Blob; break;
+            default: type = SqlType::Null; break;
+        }
+        SqlField f = new SqlField(MysqlC::csq_my_stmt_column_name(s, i), type, MysqlC::csq_my_stmt_column_decltype(s, i));
+        f.tableName = MysqlC::csq_my_stmt_column_table(s, i);
+        i32 flags = MysqlC::csq_my_stmt_column_flags(s, i);
+        f.required = (flags & MysqlCodes::NOT_NULL) != 0;
+        f.primaryKey = (flags & MysqlCodes::PRIMARY_KEY) != 0;
+        f.autoValue = (flags & MysqlCodes::AUTO_INCREMENT) != 0;
+        return f;
+    }
+
+    override own SqlValue value(i64 index) {
+        ref MysqlStmt? s = this.stmt;
+        if (s == null) {
+            fail("statement has no columns");
+        }
+        i32 i = cast<i32>(index);
+        switch (MysqlC::csq_my_stmt_value_kind(s, i)) {
+            case 1: return SqlValue::of(MysqlC::csq_my_stmt_value_int64(s, i));
+            case 2: return SqlValue::of(MysqlC::csq_my_stmt_value_double(s, i));
+            case 3: return SqlValue::of(MysqlC::csq_my_stmt_value_text(s, i));
+            case 4:
+                i64 n = MysqlC::csq_my_stmt_value_bytes(s, i);
+                byte[] buffer = [];
+                for (i64 k = 0; k < n; k++) {
+                    buffer.push(cast<byte>(cast<ui8>(0)));
+                }
+                MysqlC::csq_my_stmt_value_blob_copy(s, i, mut buffer);
+                return SqlValue::ofBlob(buffer);
+            default: return SqlValue::ofNull();
+        }
+    }
+
+    override i64 rowsAffected() { return changes; }
+
+    override own SqlValue lastInsertId() {
+        return insertId == 0 ? SqlValue::ofNull() : SqlValue::of(insertId);
+    }
+
+    override i64? size() {
+        if (!hasRows) {
+            return null;
+        }
+        return rows;
+    }
+
+    override void finish() mut {
+        ref mut MysqlStmt? s = mut this.stmt;
+        if (s != null) {
+            MysqlC::csq_my_stmt_free_result(mut s);
+        }
+        hasRows = false;
+    }
+}
+
+// Treiber für MySQL und MariaDB. Aus SqlConnectOptions gelten databaseName, hostName
+// (leer: localhost), port (-1: 3306), userName, password, readOnly und connectOptions
+// ("name=wert;name=wert", Namen wie bei QMYSQL):
+//   UNIX_SOCKET=pfad                      Socket bzw. Named Pipe statt TCP
+//   MYSQL_OPT_CONNECT_TIMEOUT=sekunden, MYSQL_OPT_READ_TIMEOUT=…, MYSQL_OPT_WRITE_TIMEOUT=…
+//   MYSQL_SET_CHARSET_NAME=name           Zeichensatz der Verbindung, Standard utf8mb4
+//   MYSQL_INIT_COMMAND=sql                Anweisung nach jedem Verbinden
+//   CLIENT_COMPRESS                       komprimiertes Protokoll
+//   CLIENT_FOUND_ROWS=0                   UPDATE zählt nur wirklich geänderte Zeilen
+//                                         (Standard: alle passenden, wie bei SQLite)
+//   CLIENT_MULTI_STATEMENTS=0             SqlDatabase::exec nimmt nur eine Anweisung
+//   CLIENT_LIBRARY=datei                  diese Client-Bibliothek laden (auch über die
+//                                         Umgebungsvariable CRESSQL_MYSQL_LIBRARY)
+// create und busyTimeoutMillis gelten nur für SQLite.
+export class MysqlDriver : SqlDriver {
+private:
+    MysqlDb? db = null;
+    bool transaction = false;
+
+    SqlException error(SqlErrorType type, string sql) {
+        ref MysqlDb? d = this.db;
+        if (d == null) {
+            return new SqlException(SqlErrorType::Connection, "database is not open", 0, sql);
+        }
+        return new SqlException(type, MysqlC::csq_my_errmsg(d), MysqlC::csq_my_errcode(d), sql);
+    }
+
+    void run(string sql, SqlErrorType type) mut {
+        ref mut MysqlDb? d = mut this.db;
+        if (d == null) {
+            throw error(SqlErrorType::Connection, sql);
+        }
+        if (MysqlC::csq_my_exec(mut d, sql) != 0) {
+            throw error(type, sql);
+        }
+    }
+
+    static SqlException badOption(string option) {
+        return new SqlException(SqlErrorType::Connection, "invalid connect option '" + option + "'", 0, "");
+    }
+
+    static bool flag(string option, string value) {
+        string v = value.toLower();
+        if (v == "" || v == "1" || v == "true" || v == "on" || v == "yes") {
+            return true;
+        }
+        if (v == "0" || v == "false" || v == "off" || v == "no") {
+            return false;
+        }
+        throw MysqlDriver::badOption(option);
+    }
+
+    static i32 seconds(string option, string value) {
+        i32? v = i32::tryParse(value);
+        if (v == null || v < 0) {
+            throw MysqlDriver::badOption(option);
+        }
+        return v;
+    }
+
+public:
+    constructor() { }
+
+    // Speicherklasse zu einem Spaltentyp von MySQL ("INT UNSIGNED", "VARCHAR(20)", …)
+    static SqlType typeOf(string declared) {
+        string t = declared.trim().toUpper();
+        i64 end = 0;
+        while (end < t.length && t[end].isLetter()) {
+            end++;
+        }
+        string head = t.substring(0, end);
+        if (head == "") {
+            return SqlType::Null;
+        }
+        if (head == "TINYINT" || head == "SMALLINT" || head == "MEDIUMINT" || head == "INT" || head == "INTEGER"
+            || head == "BIGINT" || head == "YEAR" || head == "BIT" || head == "BOOL" || head == "BOOLEAN"
+            || head == "SERIAL") {
+            return SqlType::Integer;
+        }
+        if (head == "FLOAT" || head == "DOUBLE" || head == "REAL") {
+            return SqlType::Real;
+        }
+        if (head.contains("BLOB") || head.contains("BINARY") || head == "GEOMETRY" || head == "POINT"
+            || head == "LINESTRING" || head == "POLYGON" || head == "MULTIPOINT" || head == "MULTILINESTRING"
+            || head == "MULTIPOLYGON" || head == "GEOMETRYCOLLECTION") {
+            return SqlType::Blob;
+        }
+        // CHAR, VARCHAR, TEXT, ENUM, SET, JSON, DECIMAL, Datum und Zeit
+        return SqlType::Text;
+    }
+
+    override string name() { return "mysql"; }
+
+    override void open(SqlConnectOptions options) mut {
+        close();
+        string library = "";
+        string socket = "";
+        string charset = "utf8mb4";
+        string initCommand = "";
+        i32 connectTimeout = 0;
+        i32 readTimeout = 0;
+        i32 writeTimeout = 0;
+        bool foundRows = true;
+        bool multiStatements = true;
+        bool compress = false;
+        string[] parts = options.connectOptions.split(";");
+        for (i64 k = 0; k < parts.length; k++) {
+            string part = parts[k].trim();
+            if (part == "") {
+                continue;
+            }
+            string key = part;
+            string value = "";
+            i64? eq = part.indexOf("=");
+            if (eq != null) {
+                key = part.substring(0, eq).trim();
+                value = part.substring(eq + 1, part.length).trim();
+            }
+            string upper = key.toUpper();
+            if (upper == "CLIENT_LIBRARY") {
+                library = value;
+            } else if (upper == "UNIX_SOCKET") {
+                socket = value;
+            } else if (upper == "MYSQL_SET_CHARSET_NAME") {
+                charset = value;
+            } else if (upper == "MYSQL_INIT_COMMAND") {
+                initCommand = value;
+            } else if (upper == "MYSQL_OPT_CONNECT_TIMEOUT") {
+                connectTimeout = MysqlDriver::seconds(part, value);
+            } else if (upper == "MYSQL_OPT_READ_TIMEOUT") {
+                readTimeout = MysqlDriver::seconds(part, value);
+            } else if (upper == "MYSQL_OPT_WRITE_TIMEOUT") {
+                writeTimeout = MysqlDriver::seconds(part, value);
+            } else if (upper == "CLIENT_FOUND_ROWS") {
+                foundRows = MysqlDriver::flag(part, value);
+            } else if (upper == "CLIENT_MULTI_STATEMENTS") {
+                multiStatements = MysqlDriver::flag(part, value);
+            } else if (upper == "CLIENT_COMPRESS") {
+                compress = MysqlDriver::flag(part, value);
+            } else {
+                throw new SqlException(SqlErrorType::Connection, "unknown connect option '" + key + "'", 0, "");
+            }
+        }
+        i32 flags = 0;
+        if (foundRows) {
+            flags = flags | 1;
+        }
+        if (multiStatements) {
+            flags = flags | 2;
+        }
+        if (compress) {
+            flags = flags | 4;
+        }
+        i32 port = options.port > 0 ? options.port : 0;
+        MysqlDb? h = MysqlC::csq_my_init(library);
+        if (h == null) {
+            throw new SqlException(SqlErrorType::Connection, "out of memory", 2008, "");
+        }
+        string where = options.hostName == "" ? "localhost" : options.hostName;
+        i32 rc = MysqlC::csq_my_errcode(h);
+        if (rc == 0) {
+            rc = MysqlC::csq_my_set_timeouts(mut h, connectTimeout, readTimeout, writeTimeout);
+        }
+        if (rc == 0) {
+            rc = MysqlC::csq_my_set_text_option(mut h, 1, charset);
+        }
+        if (rc == 0) {
+            rc = MysqlC::csq_my_set_text_option(mut h, 2, initCommand);
+        }
+        if (rc == 0) {
+            rc = MysqlC::csq_my_real_connect(mut h, options.hostName, options.userName, options.password,
+                options.databaseName, port, socket, flags);
+        }
+        if (rc != 0) {
+            throw new SqlException(SqlErrorType::Connection, MysqlC::csq_my_errmsg(h) + " (" + where + ")", rc, "");
+        }
+        db = h;
+        transaction = false;
+        if (options.readOnly) {
+            run("SET SESSION TRANSACTION READ ONLY", SqlErrorType::Connection);
+        }
+    }
+
+    override void close() mut {
+        db = null;
+        transaction = false;
+    }
+
+    override bool isOpen() {
+        ref MysqlDb? d = this.db;
+        return d != null && MysqlC::csq_my_is_open(d);
+    }
+
+    override bool hasFeature(SqlFeature feature) { return true; }
+
+    override own SqlResult prepare(string sql) mut {
+        ref mut MysqlDb? d = mut this.db;
+        if (d == null) {
+            throw error(SqlErrorType::Connection, sql);
+        }
+        MysqlSql parsed = MysqlSql::parse(sql);
+        if (sql.trim() == "") {
+            return new MysqlResult(null, sql, parsed);
+        }
+        MysqlStmt? s = MysqlC::csq_my_stmt_prepare(mut d, parsed.text);
+        if (s == null) {
+            throw error(SqlErrorType::Statement, sql);
+        }
+        return new MysqlResult(s, sql, parsed);
+    }
+
+    override i64 exec(string sql) mut {
+        if (sql.trim() == "") {
+            return 0;
+        }
+        run(sql, SqlErrorType::Statement);
+        ref MysqlDb? d = this.db;
+        if (d == null) {
+            return 0;
+        }
+        return MysqlC::csq_my_affected_rows(d);
+    }
+
+    override void beginTransaction() mut {
+        run("START TRANSACTION", SqlErrorType::Transaction);
+        transaction = true;
+    }
+
+    override void commitTransaction() mut {
+        run("COMMIT", SqlErrorType::Transaction);
+        transaction = false;
+    }
+
+    override void rollbackTransaction() mut {
+        run("ROLLBACK", SqlErrorType::Transaction);
+        transaction = false;
+    }
+
+    // nur Transaktionen, die über SqlDatabase begonnen wurden
+    override bool inTransaction() { return transaction && isOpen(); }
+
+    override string[] tables(SqlTableType type) mut {
+        string condition = "";
+        switch (type) {
+            case SqlTableType::Tables:
+                condition = "table_schema = DATABASE() AND table_type = 'BASE TABLE'";
+                break;
+            case SqlTableType::Views:
+                condition = "table_schema = DATABASE() AND table_type = 'VIEW'";
+                break;
+            case SqlTableType::SystemTables:
+                condition = "table_schema = 'information_schema'";
+                break;
+            default:
+                condition = "table_schema = DATABASE() OR table_schema = 'information_schema'";
+                break;
+        }
+        SqlResult r = prepare("SELECT table_name FROM information_schema.tables WHERE " + condition + " ORDER BY 1");
+        string[] names = [];
+        discard r.exec();
+        while (r.fetchNext()) {
+            names.push(r.value(0).toText() ?? "");
+        }
+        return names;
+    }
+
+    override own SqlRecord record(string table) mut {
+        SqlResult r = prepare("SELECT column_name, column_type, is_nullable, column_default, column_key, extra "
+            + "FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? "
+            + "ORDER BY ordinal_position");
+        r.bind(0, SqlValue::of(table));
+        discard r.exec();
+        SqlRecord rec = new SqlRecord();
+        while (r.fetchNext()) {
+            string declared = (r.value(1).toText() ?? "").toUpper();
+            SqlField f = new SqlField(r.value(0).toText() ?? "", MysqlDriver::typeOf(declared), declared);
+            f.tableName = table;
+            f.required = (r.value(2).toText() ?? "") == "NO";
+            string? defaultValue = r.value(3).toText();
+            // MariaDB schreibt "NULL" für Spalten ohne Standardwert
+            if (defaultValue != null && defaultValue == "NULL") {
+                defaultValue = null;
+            }
+            f.defaultValue = defaultValue;
+            f.primaryKey = (r.value(4).toText() ?? "") == "PRI";
+            f.autoValue = (r.value(5).toText() ?? "").toLower().contains("auto_increment");
+            rec.append(f);
+        }
+        return rec;
+    }
+
+    override string escapeIdentifier(string identifier) {
+        if (identifier.startsWith("`") && identifier.endsWith("`") && identifier.length >= 2) {
+            return identifier;
+        }
+        return "`" + identifier.replace("`", "``") + "`";
+    }
+
+    // Version des Servers, ohne Verbindung die der Client-Bibliothek (leer, wenn sie noch nicht
+    // geladen ist)
+    override string version() {
+        ref MysqlDb? d = this.db;
+        if (d != null && MysqlC::csq_my_is_open(d)) {
+            return MysqlC::csq_my_server_info(d);
+        }
+        return MysqlC::csq_my_client_info();
+    }
+
+    // Datei, aus der die Client-Bibliothek geladen wurde, sonst leer
+    static string clientLibrary() { return MysqlC::csq_my_client_library(); }
+}
