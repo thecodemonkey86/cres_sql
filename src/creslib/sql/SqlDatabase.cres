@@ -6,6 +6,7 @@ package creslib.sql;
 using cres.core.ArgumentException;
 using creslib.sql.mysql.MysqlDriver;
 using creslib.sql.sqlite.SqliteDriver;
+using creslib.sql.postgres.PostgresDriver;
 
 export class SqlDatabase {
 private:
@@ -17,11 +18,15 @@ private:
         this.options = options;
     }
 
-    static bool isSqlite(string n) { return n == "sqlite" || n == "sqlite3" || n == "qsqlite"; }
+    static bool isSqlite(string n) { return n == "sqlite"; }
 
     static bool isMysql(string n) {
-        return n == "mysql" || n == "qmysql" || n == "mariadb" || n == "qmariadb";
+        return n == "mysql";
     }
+    
+    static bool isPostgreSql(string n) {
+        return n == "postgresql";
+    } 
 
     static own SqlDriver createDriver(string name) {
         string n = name.toLower();
@@ -31,18 +36,21 @@ private:
         if (SqlDatabase::isMysql(n)) {
             return new MysqlDriver();
         }
+        if (n == "postgres" || n == "postgresql" || n == "psql" || n == "qpsql") {
+            return new PostgresDriver();
+        }
         throw new SqlException(SqlErrorType::Connection, "unknown SQL driver '" + name + "'", 0, "");
     }
 
 public:
     // Namen der eingebauten Treiber (QSqlDatabase::drivers)
-    static string[] drivers() { return ["mysql", "sqlite"]; }
+    static string[] drivers() { return ["mysql", "sqlite", "postgresql"]; }
 
     // ob es einen eingebauten Treiber dieses Namens gibt. Für "mysql" heißt das nicht, dass die
     // Client-Bibliothek installiert ist: das zeigt sich erst beim Verbinden.
     static bool isDriverAvailable(string name) {
         string n = name.toLower();
-        return SqlDatabase::isSqlite(n) || SqlDatabase::isMysql(n);
+        return SqlDatabase::isSqlite(n) || SqlDatabase::isMysql(n) || isPostgreSql(n);
     }
 
     // öffnet eine Verbindung mit einem eingebauten Treiber ("sqlite", "mysql"; "mariadb" und

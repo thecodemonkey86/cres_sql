@@ -1,0 +1,12 @@
+# Test creslib.sql PostgreSQL-Treiber (braucht einen lokalen Server auf Port 5432).
+# Erwartet: Ausgabe "open: true postgres version\nlast id: 3\nsize: 3\n1 Ada 36 number true x'00ff10'\n2 Bob NULL NULL NULL NULL\n3 Cy 52 number false NULL\nrows: 3\nadults: Ada, Cy\nplaceholders: 40 hi there 7\nupdated: 2\nrecord: id integer pk auto required, name text required, age integer, height numeric(6,2), active boolean, data bytea\ntables: true\nescape: \"a\"\"b\"\nfeatures: true\nsyntax: Statement 42601 true\nunique: Statement 23505\nunknown driver: Connection\nbad connection: Connection\nunbound: ArgumentException\nno row: Statement\nunknown column: ArgumentException\nrolled back: 1 false\ncommitted: 3\nnested: Transaction\ncommit without: Transaction\nmanual rollback: 3\nafter close: false Connection"; Exit-Code 0
+name: app
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+dependencies:
+  - name: creslib.sql
+    path: ../../../../../..
+    allowNative: true

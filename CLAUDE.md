@@ -22,12 +22,29 @@ Sprache und Compiler: `C:\Users\Bernhard\claude\r++` (Spezifikation dort, v. a.
   extern-Bibliotheken vor `main` lädt (R-15.12); MYSQL_BIND/MYSQL_FIELD sind dort nachgebildet.
   Verbindungsaufbau in einem C-Aufruf (`csq_my_connect`, 13 Argumente; seit M35 übergibt auch
   der Interpreter bis zu 24).
+- `src/creslib/sql/postgres/Postgres.cres`: PostgreSQL-Treiber über
+  `extern("cressql_postgres")`; Platzhalter (`?`, `:name`, `@name`, `$name`, `$1`)
+  werden auf `$1 ...` umgeschrieben, Anweisungen serverseitig vorbereitet.
 - `native/cressql_sqlite.c`: C-Brücke (Handles, Fehlercodes, BLOB-Kopie), weil
   Kapitel 15 keine `sqlite3**`-Ausgabeparameter kennt.
 - Tests: `tests/conformance/sql/runtime/t0*/` (Projekte mit `# Erwartet:`-Kopf),
   ausführen mit `crescc test tests` im Repo-Wurzelverzeichnis. t04 prüft MySQL ohne Server.
 - `integration/mysql`: Prüfprogramm gegen einen echten Server (Umgebungsvariablen
   `CRESSQL_MYSQL_*`, siehe README), `crescc run integration/mysql`.
+  Kapitel 16 keine `sqlite3**`-Ausgabeparameter kennt.
+- `native/cressql_postgres.c`: C-Brücke für libpq (`PQprepare`/`PQexecPrepared`,
+  Textparameter, bytea-Dekodierung, Transaktionsstatus).
+- `native/build.sh` baut `native/build/libcressql_sqlite.so` (mit
+  `native/sqlite/sqlite3.c`, falls vorhanden, sonst gegen System-SQLite) und
+  `libcressql_postgres.so`/`.dylib` gegen libpq (`pg_config` bzw. `PG_CONFIG`).
+  `native\build.cmd` baut unter Windows (MSVC, lädt vcvars über vswhere)
+  `native\build\cressql_sqlite.dll` (Amalgamation aus `native\sqlite\`, sonst
+  `winsqlite3.dll` aus dem Windows SDK) und `cressql_postgres.dll` samt kopierter
+  libpq-Laufzeit-DLLs.
+- Tests: `tests/conformance/sql/runtime/t0*/` (SQLite, `crescc test tests`),
+  `tests/postgres/conformance/sql/runtime/t01_postgres/` (braucht lokalen
+  PostgreSQL-Server auf 5432, Benutzer `admin`, Passwort `cres`;
+  `crescc test tests/postgres`).
 
 ## Stand (07.12.2026)
 - Version 0.3.0 (M35 von crescc): `nativeLibraries` statt `native/build.cmd` und `build.sh`,

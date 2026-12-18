@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Eine SQL-Bibliothek für [Cres](https://github.com/thecodemonkey86/cres_lang), grob nach dem Vorbild von Qt SQL. Sie gehört nicht zur Standardbibliothek. Version 0.2.0 enthält zwei Treiber: SQLite und MySQL/MariaDB.
+Eine SQL-Bibliothek für [Cres](https://github.com/thecodemonkey86/cres_lang), grob nach dem Vorbild von Qt SQL. Sie gehört nicht zur Standardbibliothek. Version 0.2.0 enthält zwei Treiber: SQLite, MySQL/MariaDB und PostgreSQL.
 
 ## Beispiel
 
@@ -50,6 +50,35 @@ Der Treiber heißt `"mysql"` (auch `"mariadb"`, `"QMYSQL"`, `"QMARIADB"`). Er br
 - `exec` nimmt mehrere Anweisungen, durch `;` getrennt. `readOnly` setzt `SET SESSION TRANSACTION READ ONLY`; `create` und `busyTimeoutMillis` gelten nur für SQLite.
 - `inTransaction()` kennt nur Transaktionen, die über `SqlDatabase` begonnen wurden. Nach `close()` melden offene Abfragen beim Lesen Fehler 2006.
 
+## PostgreSQL
+
+`SqlDatabase::drivers()` liefert `sqlite` und `postgres`. Der PostgreSQL-Treiber wird über `"postgres"`, `"postgresql"`, `"psql"` oder `"qpsql"` gewählt. Die Verbindungsdaten stehen in `SqlConnectOptions`; `databaseName` ist die Datenbank, `hostName` standardmäßig der lokale Rechner, `port` 5432. `connectOptions` wird an die libpq-Conninfo-Zeichenkette angehängt (zum Beispiel `sslmode=disable`).
+
+```cres
+using creslib.sql.SqlConnectOptions;
+using creslib.sql.SqlDatabase;
+using creslib.sql.SqlQuery;
+
+i32 main(string[] args) {
+    SqlConnectOptions o = new SqlConnectOptions("postgres");
+    o.hostName = "localhost";
+    o.port = 5432;
+    o.userName = "admin";
+    o.password = "cres";
+    SqlDatabase db = SqlDatabase::open("postgres", o);
+
+    SqlQuery q = db.prepare("SELECT name FROM person WHERE age >= :age ORDER BY name");
+    q.bindValue(":age", 18);
+    q.exec();
+    while (q.next()) {
+        print(q.value(0).toText() ?? "");
+    }
+    return 0;
+}
+```
+
+Platzhalter dürfen als `?`, `:name`, `@name`, `$name` oder natives PostgreSQL `$1` geschrieben werden. Benannte Platzhalter dürfen sich wiederholen; derselbe Name bezeichnet dann einen Parameter. Anweisungen werden auf dem Server vorbereitet, Syntaxfehler meldet also schon `prepare`. PostgreSQL-Typen werden auf `SqlType` abgebildet: Wahrheitswerte, smallint/integer/bigint/oid, real/double precision/numeric, bytea und Text für alles andere (auch Datum/Zeit, uuid, json und Arrays). `lastInsertId()` nutzt `lastval()` nach einem `INSERT` im Autocommit-Modus; innerhalb einer Transaktion `INSERT ... RETURNING id` verwenden. `tables(SqlTableType::Tables)` und `Views` listen Objekte im aktuellen Schema, `SystemTables` listet Einträge aus `pg_catalog` und `information_schema` mit Schema-Präfix.
+
 ## Typen
 
 | Typ | Entspricht in Qt | Zweck |
@@ -72,18 +101,26 @@ dependencies:
     allowNative: true
 ```
 
-## Die native Brücke
+## Die nativen Brücken bauen
 
 Die Treiber rufen die C-Brücken `native/cressql_sqlite.c` und `native/cressql_mysql.c` über `extern("cressql_sqlite")` bzw. `extern("cressql_mysql")` auf. `cres.yaml` nennt beide unter `nativeLibraries` mit ihren Quellen; der Cres-Compiler übersetzt sie mit, wenn er ein Programm baut oder ausführt, das die Bibliothek benutzt (crescc ab M35). Einen eigenen Bauschritt gibt es nicht; nötig ist der C-Compiler, den `crescc build` ohnehin braucht (MSVC unter Windows, sonst `cc`).
+Der SQLite-Treiber ruft die C-Brücke `native/cressql_sqlite.c` über `extern("cressql_sqlite")` auf, der PostgreSQL-Treiber `native/cressql_postgres.c` über `extern("cressql_postgres")`. Sie werden einmal gebaut, bevor ein Programm mit der Bibliothek übersetzt wird; die Ergebnisse liegen in `native/build/`, das `cres.yaml` als `nativePaths` nennt.
 
 SQLite selbst kommt vom System: `winsqlite3.dll` ab Windows 10 (Header und Importbibliothek aus dem Windows SDK), `libsqlite3.so.0` unter Linux, `libsqlite3` unter macOS. Die MySQL-Brücke braucht beim Bauen weder Header noch Bibliotheken von MySQL; sie lädt `libmariadb` bzw. `libmysql` erst beim Verbinden.
+- Windows (MSVC, x64): `native\build.cmd` erzeugt `cressql_sqlite.dll` und `cressql_postgres.dll`. Ist `cl` nicht im Suchpfad, wird die Umgebung von Visual Studio über `vswhere` geladen.
+- Linux und macOS: `native/build.sh` erzeugt `libcressql_sqlite.so`/`.dylib` und `libcressql_postgres.so`/`.dylib` (Compiler `$CC`, sonst `cc`).
+
+Für SQLite gilt: Liegt die Amalgamation in `native/sqlite/` (`sqlite3.c`, `sqlite3.h`), wird sie mit übersetzt. Sonst bindet die Brücke gegen die SQLite des Systems: `winsqlite3.dll` ab Windows 10 (Header und Importbibliothek aus dem Windows SDK), `libsqlite3` unter Linux und macOS.
+
+Für PostgreSQL braucht der Bau die libpq-Header und -Bibliothek. `pg_config` muss im `PATH` liegen oder `PG_CONFIG` darauf zeigen; `native\build.cmd` sucht außerdem unter `%ProgramFiles%\PostgreSQL`. Die Skripte reichen `pg_config --includedir` und `--libdir` an den C-Compiler weiter und binden `libpq`. Unter Windows kopiert der Bau zusätzlich `libpq.dll` samt `libssl`, `libcrypto`, `libintl` und `libiconv` nach `native/build`, damit die Brücke auch ohne PostgreSQLs `bin`-Verzeichnis im `PATH` geladen werden kann.
 
 ## Tests
 
-Die Tests in `tests/conformance/sql/runtime/` sind Projekte mit erwarteter Ausgabe in ihrer `cres.yaml`. Ausführen in diesem Ordner:
+Die Tests in `tests/conformance/sql/runtime/` nutzen SQLite und brauchen keinen Server. Der PostgreSQL-Test liegt in `tests/postgres/conformance/sql/runtime/` und erwartet einen Server auf `localhost:5432` mit Benutzer `admin` und Passwort `cres` (Datenbank `postgres`). Ausführen in diesem Ordner:
 
 ```sh
 crescc test tests
+crescc test tests/postgres
 ```
 
 Unter Windows braucht `crescc` den Compiler `cl`: den Befehl aus einer Developer-Eingabeaufforderung (`vcvars64.bat`) starten.

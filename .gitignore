@@ -1,2 +1,5 @@
 # Testdatenbanken
 *.db
+/native/build
+/.project
+/.settings/org.eclipse.core.resources.prefs

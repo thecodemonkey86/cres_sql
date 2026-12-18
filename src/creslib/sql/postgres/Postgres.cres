@@ -1,0 +1,803 @@
+// creslib.sql.postgres: PostgreSQL driver through the C bridge native/cressql_postgres.c
+package creslib.sql.postgres;
+
+using cres.text.StringBuilder;
+using creslib.sql.SqlConnectOptions;
+using creslib.sql.SqlDriver;
+using creslib.sql.SqlErrorType;
+using creslib.sql.SqlException;
+using creslib.sql.SqlFeature;
+using creslib.sql.SqlField;
+using creslib.sql.SqlRecord;
+using creslib.sql.SqlResult;
+using creslib.sql.SqlTableType;
+using creslib.sql.SqlType;
+using creslib.sql.SqlValue;
+
+extern("cressql_postgres") handle PgConn(csq_pg_free);
+extern("cressql_postgres") handle PgStmt(csq_pg_stmt_free);
+
+extern("cressql_postgres") class PostgresC {
+public:
+    static own PgConn? csq_pg_open(string conninfo);
+    static void csq_pg_close(mut PgConn db);
+    static bool csq_pg_is_open(PgConn db);
+    static i32 csq_pg_status(PgConn db);
+    static i32 csq_pg_errcode(PgConn db);
+    static string csq_pg_errmsg(PgConn db);
+    static string csq_pg_version(PgConn db);
+    static i32 csq_pg_server_version(PgConn db);
+    static i32 csq_pg_transaction_status(PgConn db);
+    static i64 csq_pg_exec(mut PgConn db, string sql);
+    static i32 csq_pg_set_read_only(mut PgConn db, bool on);
+    static i32 csq_pg_set_lock_timeout(mut PgConn db, i32 millis);
+
+    static own PgStmt? csq_pg_prepare(mut PgConn db, string sql, i32 nparams);
+    static i32 csq_pg_stmt_errcode(PgStmt stmt);
+    static string csq_pg_stmt_errmsg(PgStmt stmt);
+    static i32 csq_pg_stmt_bind_null(mut PgStmt stmt, i32 index);
+    static i32 csq_pg_stmt_bind_bool(mut PgStmt stmt, i32 index, bool value);
+    static i32 csq_pg_stmt_bind_int64(mut PgStmt stmt, i32 index, i64 value);
+    static i32 csq_pg_stmt_bind_double(mut PgStmt stmt, i32 index, f64 value);
+    static i32 csq_pg_stmt_bind_text(mut PgStmt stmt, i32 index, string value);
+    static i32 csq_pg_stmt_bind_blob(mut PgStmt stmt, i32 index, byte[] value);
+    static i32 csq_pg_stmt_clear_bindings(mut PgStmt stmt);
+    static i32 csq_pg_stmt_exec(mut PgStmt stmt);
+    static i32 csq_pg_stmt_fetch_next(mut PgStmt stmt);
+    static i64 csq_pg_stmt_column_count(PgStmt stmt);
+    static string csq_pg_stmt_column_name(PgStmt stmt, i32 index);
+    static ui32 csq_pg_stmt_column_type(PgStmt stmt, i32 index);
+    static bool csq_pg_stmt_column_is_null(PgStmt stmt, i32 index);
+    static i64 csq_pg_stmt_column_int64(PgStmt stmt, i32 index);
+    static f64 csq_pg_stmt_column_double(PgStmt stmt, i32 index);
+    static string csq_pg_stmt_column_text(PgStmt stmt, i32 index);
+    static i64 csq_pg_stmt_column_bytes(PgStmt stmt, i32 index);
+    static void csq_pg_stmt_column_blob_copy(PgStmt stmt, i32 index, mut byte[] buffer);
+    static i64 csq_pg_stmt_rows_affected(PgStmt stmt);
+    static i64 csq_pg_stmt_size(PgStmt stmt);
+    static bool csq_pg_stmt_has_last_insert_id(PgStmt stmt);
+    static i64 csq_pg_stmt_last_insert_id(PgStmt stmt);
+    static void csq_pg_stmt_finish(mut PgStmt stmt);
+}
+
+// Builds a libpq conninfo string from SqlConnectOptions. Values are quoted so that
+// spaces, quotes and backslashes in passwords or options survive.
+class PostgresConninfo {
+public:
+    static string quote(string value) {
+        StringBuilder sb = new StringBuilder();
+        sb.appendChar('\'');
+        for (i64 i = 0; i < value.length; i++) {
+            char c = value[i];
+            if (c == '\\' || c == '\'') {
+                sb.appendChar('\\');
+            }
+            sb.appendChar(c);
+        }
+        sb.appendChar('\'');
+        return sb.toString();
+    }
+
+    static string build(SqlConnectOptions options) {
+        StringBuilder sb = new StringBuilder();
+        if (options.hostName != "") {
+            sb.append("host=" + quote(options.hostName) + " ");
+        }
+        i32 port = options.port;
+        if (port <= 0) {
+            port = 5432;
+        }
+        sb.append("port=" + port.toString() + " ");
+        if (options.databaseName != "") {
+            sb.append("dbname=" + quote(options.databaseName) + " ");
+        }
+        if (options.userName != "") {
+            sb.append("user=" + quote(options.userName) + " ");
+        }
+        if (options.password != "") {
+            sb.append("password=" + quote(options.password) + " ");
+        }
+        if (!options.connectOptions.contains("connect_timeout")) {
+            sb.append("connect_timeout=10 ");
+        }
+        sb.append("application_name='creslib.sql'");
+        if (options.connectOptions.trim() != "") {
+            sb.append(" " + options.connectOptions);
+        }
+        return sb.toString();
+    }
+}
+
+// Rewrites the placeholder syntax of this library (?, :name, @name, $name) to
+// PostgreSQL's $1, $2, ... and records the names for parameterIndex. Native $1
+// placeholders are kept. Single-quoted strings, quoted identifiers, line comments,
+// block comments, dollar-quoted strings and :: casts are copied unchanged.
+class PostgresPlaceholders {
+private:
+    static bool identStart(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    }
+
+    static bool identChar(char c) {
+        return identStart(c) || (c >= '0' && c <= '9');
+    }
+
+    static bool digit(char c) {
+        return c >= '0' && c <= '9';
+    }
+
+    i64 newSlot() mut {
+        count++;
+        return count;
+    }
+
+    i64 slotFor(string name) mut {
+        for (i64 i = 0; i < names.length; i++) {
+            if (names[i] == name) {
+                return positions[i] + 1;
+            }
+        }
+        i64 slot = newSlot();
+        names.push(name);
+        positions.push(slot - 1);
+        return slot;
+    }
+
+public:
+    string sql = "";
+    // named placeholders in the order of their first use, with 0-based positions
+    string[] names = [];
+    i64[] positions = [];
+    // highest placeholder number, 0 if the statement has none
+    i64 count = 0;
+
+    static own PostgresPlaceholders parse(string text) {
+        PostgresPlaceholders p = new PostgresPlaceholders();
+        StringBuilder out = new StringBuilder();
+        i64 i = 0;
+        i64 n = text.length;
+        while (i < n) {
+            char c = text[i];
+            // line comment
+            if (c == '-' && i + 1 < n && text[i + 1] == '-') {
+                while (i < n && text[i] != '\n') {
+                    out.appendChar(text[i]);
+                    i++;
+                }
+                continue;
+            }
+            // block comment, PostgreSQL allows nesting
+            if (c == '/' && i + 1 < n && text[i + 1] == '*') {
+                i64 depth = 0;
+                while (i < n) {
+                    if (text[i] == '/' && i + 1 < n && text[i + 1] == '*') {
+                        depth++;
+                        out.append("/*");
+                        i += 2;
+                    } else if (text[i] == '*' && i + 1 < n && text[i + 1] == '/') {
+                        depth--;
+                        out.append("*/");
+                        i += 2;
+                        if (depth <= 0) {
+                            break;
+                        }
+                    } else {
+                        out.appendChar(text[i]);
+                        i++;
+                    }
+                }
+                continue;
+            }
+            // single-quoted string, '' escapes a quote
+            if (c == '\'') {
+                out.appendChar(c);
+                i++;
+                while (i < n) {
+                    char d = text[i];
+                    out.appendChar(d);
+                    i++;
+                    if (d == '\'') {
+                        if (i < n && text[i] == '\'') {
+                            out.appendChar('\'');
+                            i++;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            // double-quoted identifier, "" escapes a quote
+            if (c == '"') {
+                out.appendChar(c);
+                i++;
+                while (i < n) {
+                    char d = text[i];
+                    out.appendChar(d);
+                    i++;
+                    if (d == '"') {
+                        if (i < n && text[i] == '"') {
+                            out.appendChar('"');
+                            i++;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            if (c == '$') {
+                // $$...$$ dollar-quoted string
+                if (i + 1 < n && text[i + 1] == '$') {
+                    string tag = "$$";
+                    i64? close = text.indexOf(tag, i + 2);
+                    if (close == null) {
+                        out.append(text.substring(i, n));
+                        i = n;
+                    } else {
+                        out.append(text.substring(i, close + tag.length));
+                        i = close + tag.length;
+                    }
+                    continue;
+                }
+                // $tag$...$tag$ dollar-quoted string; otherwise $name placeholder
+                if (i + 1 < n && identStart(text[i + 1])) {
+                    i64 k = i + 1;
+                    while (k < n && identChar(text[k])) {
+                        k++;
+                    }
+                    if (k < n && text[k] == '$') {
+                        string tag = text.substring(i, k + 1);
+                        i64? close = text.indexOf(tag, k + 1);
+                        if (close != null) {
+                            out.append(text.substring(i, close + tag.length));
+                            i = close + tag.length;
+                            continue;
+                        }
+                    }
+                    string name = text.substring(i, k);
+                    i64 slot = p.slotFor(name);
+                    out.append("$" + slot.toString());
+                    i = k;
+                    continue;
+                }
+                // native $1 placeholder
+                if (i + 1 < n && digit(text[i + 1])) {
+                    i64 k = i + 1;
+                    i64 value = 0;
+                    while (k < n && digit(text[k])) {
+                        value = value * 10 + cast<i64>(cast<ui32>(text[k])) - 48;
+                        k++;
+                    }
+                    if (value > p.count) {
+                        p.count = value;
+                    }
+                    out.append(text.substring(i, k));
+                    i = k;
+                    continue;
+                }
+                out.appendChar(c);
+                i++;
+                continue;
+            }
+            if (c == ':') {
+                // :: cast
+                if (i + 1 < n && text[i + 1] == ':') {
+                    out.append("::");
+                    i += 2;
+                    continue;
+                }
+                if (i + 1 < n && identStart(text[i + 1])) {
+                    i64 k = i + 1;
+                    while (k < n && identChar(text[k])) {
+                        k++;
+                    }
+                    string name = text.substring(i, k);
+                    i64 slot = p.slotFor(name);
+                    out.append("$" + slot.toString());
+                    i = k;
+                    continue;
+                }
+                out.appendChar(c);
+                i++;
+                continue;
+            }
+            if (c == '@') {
+                if (i + 1 < n && identStart(text[i + 1])) {
+                    i64 k = i + 1;
+                    while (k < n && identChar(text[k])) {
+                        k++;
+                    }
+                    string name = text.substring(i, k);
+                    i64 slot = p.slotFor(name);
+                    out.append("$" + slot.toString());
+                    i = k;
+                    continue;
+                }
+                out.appendChar(c);
+                i++;
+                continue;
+            }
+            if (c == '?') {
+                i64 slot = p.newSlot();
+                out.append("$" + slot.toString());
+                i++;
+                continue;
+            }
+            out.appendChar(c);
+            i++;
+        }
+        p.sql = out.toString();
+        return p;
+    }
+
+    // 0-based position of a named placeholder; accepts the name with or without
+    // its prefix (":id", "id").
+    i64? indexOfName(string name) {
+        if (name == "") {
+            return null;
+        }
+        for (i64 i = 0; i < names.length; i++) {
+            if (names[i] == name) {
+                return positions[i];
+            }
+        }
+        char first = name[0];
+        if (first != ':' && first != '@' && first != '$') {
+            string[] prefixes = [":", "@", "$"];
+            for (i64 p = 0; p < prefixes.length; p++) {
+                string full = prefixes[p] + name;
+                for (i64 i = 0; i < names.length; i++) {
+                    if (names[i] == full) {
+                        return positions[i];
+                    }
+                }
+            }
+        }
+        return null;
+    }
+}
+
+// PostgreSQL type OIDs used by the driver (stable built-in OIDs from pg_type.h).
+class PostgresTypes {
+public:
+    static const ui32 BOOL = 16;
+    static const ui32 BYTEA = 17;
+    static const ui32 CHAR = 18;
+    static const ui32 NAME = 19;
+    static const ui32 INT8 = 20;
+    static const ui32 INT2 = 21;
+    static const ui32 INT4 = 23;
+    static const ui32 TEXT = 25;
+    static const ui32 OID = 26;
+    static const ui32 JSON = 114;
+    static const ui32 XML = 142;
+    static const ui32 CIDR = 650;
+    static const ui32 FLOAT4 = 700;
+    static const ui32 FLOAT8 = 701;
+    static const ui32 MONEY = 790;
+    static const ui32 MACADDR = 829;
+    static const ui32 INET = 869;
+    static const ui32 BPCHAR = 1042;
+    static const ui32 VARCHAR = 1043;
+    static const ui32 DATE = 1082;
+    static const ui32 TIME = 1083;
+    static const ui32 TIMESTAMP = 1114;
+    static const ui32 TIMESTAMPTZ = 1184;
+    static const ui32 INTERVAL = 1186;
+    static const ui32 BIT = 1560;
+    static const ui32 VARBIT = 1562;
+    static const ui32 NUMERIC = 1700;
+    static const ui32 UUID = 2950;
+    static const ui32 JSONB = 3802;
+
+    static SqlType sqlType(ui32 oid) {
+        if (oid == BOOL) {
+            return SqlType::Boolean;
+        }
+        if (oid == BYTEA) {
+            return SqlType::Blob;
+        }
+        if (oid == INT2 || oid == INT4 || oid == INT8 || oid == OID) {
+            return SqlType::Integer;
+        }
+        if (oid == FLOAT4 || oid == FLOAT8 || oid == NUMERIC) {
+            return SqlType::Real;
+        }
+        return SqlType::Text;
+    }
+
+    static string typeName(ui32 oid) {
+        if (oid == BOOL) { return "boolean"; }
+        if (oid == BYTEA) { return "bytea"; }
+        if (oid == INT2) { return "smallint"; }
+        if (oid == INT4) { return "integer"; }
+        if (oid == INT8) { return "bigint"; }
+        if (oid == OID) { return "oid"; }
+        if (oid == FLOAT4) { return "real"; }
+        if (oid == FLOAT8) { return "double precision"; }
+        if (oid == NUMERIC) { return "numeric"; }
+        if (oid == CHAR || oid == BPCHAR) { return "character"; }
+        if (oid == VARCHAR) { return "character varying"; }
+        if (oid == TEXT || oid == NAME) { return "text"; }
+        if (oid == DATE) { return "date"; }
+        if (oid == TIME) { return "time"; }
+        if (oid == TIMESTAMP) { return "timestamp"; }
+        if (oid == TIMESTAMPTZ) { return "timestamp with time zone"; }
+        if (oid == INTERVAL) { return "interval"; }
+        if (oid == UUID) { return "uuid"; }
+        if (oid == JSON) { return "json"; }
+        if (oid == JSONB) { return "jsonb"; }
+        if (oid == XML) { return "xml"; }
+        if (oid == INET) { return "inet"; }
+        if (oid == CIDR) { return "cidr"; }
+        if (oid == MACADDR) { return "macaddr"; }
+        if (oid == MONEY) { return "money"; }
+        if (oid == BIT) { return "bit"; }
+        if (oid == VARBIT) { return "bit varying"; }
+        return "text";
+    }
+}
+
+// Result of a prepared statement
+class PostgresResult : SqlResult {
+private:
+    PgStmt? stmt;
+    string sql;
+    PostgresPlaceholders placeholders;
+    bool executed = false;
+    i64 changes = 0;
+    i64 columns = 0;
+
+    SqlException failure(string what) {
+        ref PgStmt? s = this.stmt;
+        if (s == null) {
+            return new SqlException(SqlErrorType::Statement, what, 0, sql);
+        }
+        return new SqlException(SqlErrorType::Statement, PostgresC::csq_pg_stmt_errmsg(s).trim(),
+            PostgresC::csq_pg_stmt_errcode(s), sql);
+    }
+
+public:
+    constructor(own PgStmt? stmt, string sql, own PostgresPlaceholders placeholders) {
+        this.stmt = stmt;
+        this.sql = sql;
+        this.placeholders = placeholders;
+    }
+
+    override i64 parameterCount() {
+        return placeholders.count;
+    }
+
+    override i64? parameterIndex(string name) {
+        return placeholders.indexOfName(name);
+    }
+
+    override void bind(i64 index, SqlValue value) mut {
+        ref mut PgStmt? s = mut this.stmt;
+        if (s == null) {
+            throw failure("statement is not prepared");
+        }
+        i32 i = cast<i32>(index + 1);
+        i32 rc = 0;
+        switch (value.type()) {
+            case SqlType::Null: rc = PostgresC::csq_pg_stmt_bind_null(mut s, i); break;
+            case SqlType::Boolean: rc = PostgresC::csq_pg_stmt_bind_bool(mut s, i, value.rawInt() != 0); break;
+            case SqlType::Integer: rc = PostgresC::csq_pg_stmt_bind_int64(mut s, i, value.rawInt()); break;
+            case SqlType::Real: rc = PostgresC::csq_pg_stmt_bind_double(mut s, i, value.rawReal()); break;
+            case SqlType::Text: rc = PostgresC::csq_pg_stmt_bind_text(mut s, i, value.rawText()); break;
+            default: rc = PostgresC::csq_pg_stmt_bind_blob(mut s, i, value.rawBlob()); break;
+        }
+        if (rc != 0) {
+            throw failure("bind failed");
+        }
+    }
+
+    override void clearBindings() mut {
+        ref mut PgStmt? s = mut this.stmt;
+        if (s != null) {
+            discard PostgresC::csq_pg_stmt_clear_bindings(mut s);
+        }
+    }
+
+    override bool exec() mut {
+        ref mut PgStmt? s = mut this.stmt;
+        if (s == null) {
+            columns = 0;
+            changes = 0;
+            executed = false;
+            return false;
+        }
+        i32 n = PostgresC::csq_pg_stmt_exec(mut s);
+        if (n < 0) {
+            throw failure("exec failed");
+        }
+        columns = cast<i64>(n);
+        changes = PostgresC::csq_pg_stmt_rows_affected(s);
+        executed = true;
+        return columns > 0;
+    }
+
+    override bool fetchNext() mut {
+        ref mut PgStmt? s = mut this.stmt;
+        if (s == null) {
+            return false;
+        }
+        i32 rc = PostgresC::csq_pg_stmt_fetch_next(mut s);
+        if (rc < 0) {
+            throw failure("fetch failed");
+        }
+        return rc > 0;
+    }
+
+    override i64 columnCount() {
+        return columns;
+    }
+
+    override own SqlField column(i64 index) {
+        ref PgStmt? s = this.stmt;
+        if (s == null) {
+            fail("statement has no columns");
+        }
+        i32 i = cast<i32>(index);
+        ui32 oid = PostgresC::csq_pg_stmt_column_type(s, i);
+        string name = PostgresC::csq_pg_stmt_column_name(s, i);
+        string declared = PostgresTypes::typeName(oid);
+        return new SqlField(name, PostgresTypes::sqlType(oid), declared);
+    }
+
+    override own SqlValue value(i64 index) {
+        ref PgStmt? s = this.stmt;
+        if (s == null) {
+            fail("statement has no columns");
+        }
+        i32 i = cast<i32>(index);
+        if (PostgresC::csq_pg_stmt_column_is_null(s, i)) {
+            return SqlValue::ofNull();
+        }
+        ui32 oid = PostgresC::csq_pg_stmt_column_type(s, i);
+        if (oid == PostgresTypes::BOOL) {
+            string text = PostgresC::csq_pg_stmt_column_text(s, i);
+            return SqlValue::of(text == "t" || text == "true" || text == "1");
+        }
+        if (oid == PostgresTypes::INT2 || oid == PostgresTypes::INT4 || oid == PostgresTypes::INT8
+            || oid == PostgresTypes::OID) {
+            return SqlValue::of(PostgresC::csq_pg_stmt_column_int64(s, i));
+        }
+        if (oid == PostgresTypes::FLOAT4 || oid == PostgresTypes::FLOAT8) {
+            return SqlValue::of(PostgresC::csq_pg_stmt_column_double(s, i));
+        }
+        if (oid == PostgresTypes::NUMERIC) {
+            string text = PostgresC::csq_pg_stmt_column_text(s, i);
+            f64? parsed = f64::tryParse(text);
+            if (parsed != null) {
+                return SqlValue::of(parsed);
+            }
+            return SqlValue::of(text);
+        }
+        if (oid == PostgresTypes::BYTEA) {
+            i64 n = PostgresC::csq_pg_stmt_column_bytes(s, i);
+            byte[] buffer = [];
+            for (i64 k = 0; k < n; k++) {
+                buffer.push(cast<byte>(cast<ui8>(0)));
+            }
+            PostgresC::csq_pg_stmt_column_blob_copy(s, i, mut buffer);
+            return SqlValue::ofBlob(buffer);
+        }
+        return SqlValue::of(PostgresC::csq_pg_stmt_column_text(s, i));
+    }
+
+    override i64 rowsAffected() {
+        return changes;
+    }
+
+    override own SqlValue lastInsertId() {
+        ref PgStmt? s = this.stmt;
+        if (s == null) {
+            return SqlValue::ofNull();
+        }
+        if (!PostgresC::csq_pg_stmt_has_last_insert_id(s)) {
+            return SqlValue::ofNull();
+        }
+        return SqlValue::of(PostgresC::csq_pg_stmt_last_insert_id(s));
+    }
+
+    override i64? size() {
+        ref PgStmt? s = this.stmt;
+        if (s == null) {
+            return null;
+        }
+        return PostgresC::csq_pg_stmt_size(s);
+    }
+
+    override void finish() mut {
+        ref mut PgStmt? s = mut this.stmt;
+        if (s != null) {
+            PostgresC::csq_pg_stmt_finish(mut s);
+        }
+    }
+}
+
+// Driver for PostgreSQL. databaseName is the database, hostName/port/userName/password
+// are passed in SqlConnectOptions; connectOptions is appended to the libpq conninfo
+// string (for example "sslmode=disable").
+export class PostgresDriver : SqlDriver {
+private:
+    PgConn? db = null;
+
+    SqlException error(SqlErrorType type, string sql) {
+        ref PgConn? d = this.db;
+        if (d == null) {
+            return new SqlException(SqlErrorType::Connection, "database is not open", 0, sql);
+        }
+        return new SqlException(type, PostgresC::csq_pg_errmsg(d).trim(), PostgresC::csq_pg_errcode(d), sql);
+    }
+
+    void run(string sql, SqlErrorType type) mut {
+        ref mut PgConn? d = mut this.db;
+        if (d == null) {
+            throw error(SqlErrorType::Connection, sql);
+        }
+        if (PostgresC::csq_pg_exec(mut d, sql) < 0) {
+            throw error(type, sql);
+        }
+    }
+
+    string[] queryNames(string sql) mut {
+        SqlResult r = prepare(sql);
+        string[] names = [];
+        discard r.exec();
+        while (r.fetchNext()) {
+            names.push(r.value(0).toText() ?? "");
+        }
+        return names;
+    }
+
+public:
+    constructor() { }
+
+    override string name() {
+        return "postgres";
+    }
+
+    override void open(SqlConnectOptions options) mut {
+        close();
+        string info = PostgresConninfo::build(options);
+        PgConn? h = PostgresC::csq_pg_open(info);
+        if (h == null) {
+            throw new SqlException(SqlErrorType::Connection, "out of memory", 0, "");
+        }
+        if (PostgresC::csq_pg_status(h) != 0) {
+            string message = PostgresC::csq_pg_errmsg(h).trim();
+            i32 code = PostgresC::csq_pg_errcode(h);
+            throw new SqlException(SqlErrorType::Connection, message, code, "");
+        }
+        db = h;
+        if (options.readOnly) {
+            ref mut PgConn? d = mut this.db;
+            if (d == null || PostgresC::csq_pg_set_read_only(mut d, true) != 0) {
+                throw error(SqlErrorType::Connection, "");
+            }
+        }
+        if (options.busyTimeoutMillis > 0) {
+            ref mut PgConn? d = mut this.db;
+            if (d != null) {
+                discard PostgresC::csq_pg_set_lock_timeout(mut d, options.busyTimeoutMillis);
+            }
+        }
+    }
+
+    override void close() mut {
+        db = null;
+    }
+
+    override bool isOpen() {
+        ref PgConn? d = this.db;
+        return d != null && PostgresC::csq_pg_is_open(d);
+    }
+
+    override bool hasFeature(SqlFeature feature) {
+        return true;
+    }
+
+    override own SqlResult prepare(string sql) mut {
+        ref mut PgConn? d = mut this.db;
+        if (d == null) {
+            throw error(SqlErrorType::Connection, sql);
+        }
+        PostgresPlaceholders p = PostgresPlaceholders::parse(sql);
+        if (p.count > 65535) {
+            throw new SqlException(SqlErrorType::Statement, "too many parameters", 0, sql);
+        }
+        PgStmt? s = PostgresC::csq_pg_prepare(mut d, p.sql, cast<i32>(p.count));
+        if (s == null) {
+            throw error(SqlErrorType::Statement, sql);
+        }
+        return new PostgresResult(s, sql, p);
+    }
+
+    override i64 exec(string sql) mut {
+        ref mut PgConn? d = mut this.db;
+        if (d == null) {
+            throw error(SqlErrorType::Connection, sql);
+        }
+        i64 changes = PostgresC::csq_pg_exec(mut d, sql);
+        if (changes < 0) {
+            throw error(SqlErrorType::Statement, sql);
+        }
+        return changes;
+    }
+
+    override void beginTransaction() mut {
+        run("BEGIN", SqlErrorType::Transaction);
+    }
+
+    override void commitTransaction() mut {
+        run("COMMIT", SqlErrorType::Transaction);
+    }
+
+    override void rollbackTransaction() mut {
+        run("ROLLBACK", SqlErrorType::Transaction);
+    }
+
+    override bool inTransaction() {
+        ref PgConn? d = this.db;
+        if (d == null) {
+            return false;
+        }
+        i32 status = PostgresC::csq_pg_transaction_status(d);
+        // 2 = in transaction, 3 = in a failed transaction (ROLLBACK still needed)
+        return status == 2 || status == 3;
+    }
+
+    override string[] tables(SqlTableType type) mut {
+        if (type == SqlTableType::Tables) {
+            return queryNames("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY table_name");
+        }
+        if (type == SqlTableType::Views) {
+            return queryNames("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'VIEW' ORDER BY table_name");
+        }
+        if (type == SqlTableType::SystemTables) {
+            return queryNames("SELECT table_schema || '.' || table_name FROM information_schema.tables WHERE table_schema IN ('pg_catalog', 'information_schema') ORDER BY 1");
+        }
+        string[] names = queryNames("SELECT CASE WHEN table_schema = current_schema() THEN table_name ELSE table_schema || '.' || table_name END FROM information_schema.tables WHERE table_schema = current_schema() OR table_schema IN ('pg_catalog', 'information_schema') ORDER BY 1");
+        names.sort();
+        return names;
+    }
+
+    override own SqlRecord record(string table) mut {
+        SqlResult r = prepare("SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid), EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY(i.indkey)), a.attidentity FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE c.oid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum");
+        r.bind(0, SqlValue::of(table));
+        discard r.exec();
+        SqlRecord rec = new SqlRecord();
+        while (r.fetchNext()) {
+            string declared = r.value(1).toText() ?? "";
+            SqlField f = new SqlField(r.value(0).toText() ?? "", SqlField::typeOf(declared), declared);
+            f.tableName = table;
+            f.required = r.value(2).toBool() ?? false;
+            string? def = r.value(3).toText();
+            f.defaultValue = def;
+            f.primaryKey = r.value(4).toBool() ?? false;
+            string identity = r.value(5).toText() ?? "";
+            string defaultText = def ?? "";
+            f.autoValue = identity != "" || defaultText.toLower().contains("nextval(");
+            rec.append(f);
+        }
+        return rec;
+    }
+
+    override string escapeIdentifier(string identifier) {
+        if (identifier.startsWith("\"") && identifier.endsWith("\"") && identifier.length >= 2) {
+            return identifier;
+        }
+        return "\"" + identifier.replace("\"", "\"\"") + "\"";
+    }
+
+    override string version() {
+        ref PgConn? d = this.db;
+        if (d == null) {
+            return "";
+        }
+        return PostgresC::csq_pg_version(d);
+    }
+}

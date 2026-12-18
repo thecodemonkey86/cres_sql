@@ -45,6 +45,9 @@ public:
         if (t == "") {
             return SqlType::Null;
         }
+        if (t.contains("INTERVAL")) {
+            return SqlType::Text;
+        }
         if (t.contains("INT")) {
             return SqlType::Integer;
         }
@@ -54,13 +57,26 @@ public:
         if (t.contains("CHAR") || t.contains("CLOB") || t.contains("TEXT")) {
             return SqlType::Text;
         }
-        if (t.contains("BLOB")) {
+        if (t.contains("BLOB") || t.contains("BYTEA")) {
             return SqlType::Blob;
         }
         if (t.contains("REAL") || t.contains("FLOA") || t.contains("DOUB")) {
             return SqlType::Real;
         }
-        // NUMERIC, DECIMAL, DATE, …: SQLite speichert sie als Zahl, wo es geht
+        if (t.contains("NUMERIC") || t.contains("DECIMAL") || t.contains("MONEY")) {
+            return SqlType::Real;
+        }
+        if (t.contains("OID")) {
+            return SqlType::Integer;
+        }
+        // PostgreSQL date/time, uuid, json, network and bit types are exchanged as text
+        if (t.contains("DATE") || t.contains("TIME") || t.contains("INTERVAL")
+            || t.contains("UUID") || t.contains("JSON") || t.contains("XML")
+            || t.contains("INET") || t.contains("CIDR") || t.contains("MACADDR")
+            || t.contains("BIT") || t == "NAME") {
+            return SqlType::Text;
+        }
+        // SQLite stores NUMERIC, DECIMAL, DATE, … as a number where possible
         return SqlType::Real;
     }
 }
