@@ -5,7 +5,7 @@ Sprache und Compiler: `C:\Users\Bernhard\claude\r++` (Spezifikation dort, v. a.
 `Cres C Interop.md`, `Cres Packages and Projects.md`, `Cres Standard Library.md`).
 
 ## Aufbau
-- `cres.yaml`: Library `creslib.sql`, `native: true`, `nativeLibraries` mit den Quellen beider
+- `cres.yaml`: Library `creslib.sql`, `native: true`, `nativeLibraries` mit den Quellen der
   C-Brücken (R-15.20, crescc ab M35): Der Compiler baut sie mit, Bauskripte gibt es nicht mehr.
   SQLite kommt vom System (`libsWindows: [winsqlite3]` mit `CSQ_WINSQLITE`, `libsLinux:
   [":libsqlite3.so.0"]` ohne Header, `libsMacos: [sqlite3]` mit `CSQ_HAVE_SQLITE3_H`).
@@ -28,23 +28,25 @@ Sprache und Compiler: `C:\Users\Bernhard\claude\r++` (Spezifikation dort, v. a.
 - `native/cressql_sqlite.c`: C-Brücke (Handles, Fehlercodes, BLOB-Kopie), weil
   Kapitel 15 keine `sqlite3**`-Ausgabeparameter kennt.
 - Tests: `tests/conformance/sql/runtime/t0*/` (Projekte mit `# Erwartet:`-Kopf),
-  ausführen mit `crescc test tests` im Repo-Wurzelverzeichnis. t04 prüft MySQL ohne Server.
+  ausführen mit `crescc test tests` im Repo-Wurzelverzeichnis. t04 prüft MySQL
+  ohne Server, t05 PostgreSQL.
 - `integration/mysql`: Prüfprogramm gegen einen echten Server (Umgebungsvariablen
   `CRESSQL_MYSQL_*`, siehe README), `crescc run integration/mysql`.
-  Kapitel 16 keine `sqlite3**`-Ausgabeparameter kennt.
 - `native/cressql_postgres.c`: C-Brücke für libpq (`PQprepare`/`PQexecPrepared`,
-  Textparameter, bytea-Dekodierung, Transaktionsstatus).
-- `native/build.sh` baut `native/build/libcressql_sqlite.so` (mit
-  `native/sqlite/sqlite3.c`, falls vorhanden, sonst gegen System-SQLite) und
-  `libcressql_postgres.so`/`.dylib` gegen libpq (`pg_config` bzw. `PG_CONFIG`).
-  `native\build.cmd` baut unter Windows (MSVC, lädt vcvars über vswhere)
-  `native\build\cressql_sqlite.dll` (Amalgamation aus `native\sqlite\`, sonst
-  `winsqlite3.dll` aus dem Windows SDK) und `cressql_postgres.dll` samt kopierter
-  libpq-Laufzeit-DLLs.
-- Tests: `tests/conformance/sql/runtime/t0*/` (SQLite, `crescc test tests`),
-  `tests/postgres/conformance/sql/runtime/t01_postgres/` (braucht lokalen
-  PostgreSQL-Server auf 5432, Benutzer `admin`, Passwort `cres`;
-  `crescc test tests/postgres`).
+  Textparameter, bytea-Dekodierung, Transaktionsstatus). Lädt libpq wie die MySQL-Brücke erst
+  beim Verbinden (`CRESSQL_POSTGRES_LIBRARY` nennt eine Datei); die benutzten Teile von
+  `libpq-fe.h` sind dort nachgebildet.
+- Tests mit Server: `tests/postgres/conformance/sql/runtime/t01_postgres/` (lokaler
+  PostgreSQL-Server auf 5432, Benutzer `admin`, Passwort `cres`; `crescc test tests/postgres`).
+
+## Stand (26.12.2026)
+- `cressql_postgres` stand nicht in `nativeLibraries`: Aus einem frischen Checkout scheiterten
+  deshalb alle Programme mit der Bibliothek. Jetzt baut der Compiler die Brücke mit, ohne Header
+  und Bibliotheken von PostgreSQL.
+- Die Treibernamen `sqlite3`, `QSQLITE`, `QMYSQL`, `mariadb`, `QMARIADB` gehen wieder (README, t02
+  und t04 setzen sie voraus); `isDriverAvailable` kennt dieselben Namen wie `open`.
+- t01–t05 bestehen unter Windows mit `crescc test`, `--interp` und `cresc test`, ebenso der Test
+  mit einem PostgreSQL-Server. Unter Linux und macOS nicht ausgeführt.
 
 ## Stand (07.12.2026)
 - Version 0.3.0 (M35 von crescc): `nativeLibraries` statt `native/build.cmd` und `build.sh`,

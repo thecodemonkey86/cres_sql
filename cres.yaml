@@ -17,3 +17,7 @@ nativeLibraries:
   - name: cressql_mysql
     sources: [native/cressql_mysql.c]
     libsLinux: [dl]
+  # lädt libpq wie die MySQL-Brücke erst beim Verbinden
+  - name: cressql_postgres
+    sources: [native/cressql_postgres.c]
+    libsLinux: [dl]

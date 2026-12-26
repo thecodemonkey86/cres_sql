@@ -2,7 +2,7 @@
 
 [Deutsch](README.de.md)
 
-A SQL library for [Cres](https://github.com/thecodemonkey86/cres_lang), modelled loosely on Qt SQL. It is not part of the standard library. Version 0.2.0 ships two drivers: SQLite, MySQL/MariaDB and PostgreSQL.
+A SQL library for [Cres](https://github.com/thecodemonkey86/cres_lang), modelled loosely on Qt SQL. It is not part of the standard library. Version 0.4.0 ships three drivers: SQLite, MySQL/MariaDB and PostgreSQL.
 
 ## Example
 
@@ -52,7 +52,9 @@ The driver is called `"mysql"` (also `"mariadb"`, `"QMYSQL"`, `"QMARIADB"`). It 
 
 ## PostgreSQL
 
-`SqlDatabase::drivers()` lists `sqlite` and `postgres`. The PostgreSQL driver is selected by `"postgres"`, `"postgresql"`, `"psql"` or `"qpsql"`. Connection data goes into `SqlConnectOptions`; `databaseName` is the database, `hostName` defaults to the local host, `port` to 5432. `connectOptions` is appended to the libpq conninfo string (for example `sslmode=disable`).
+The PostgreSQL driver is selected by `"postgres"`, `"postgresql"`, `"psql"` or `"qpsql"`. Connection data goes into `SqlConnectOptions`; `databaseName` is the database, `hostName` defaults to the local host, `port` to 5432. `connectOptions` is appended to the libpq conninfo string (for example `sslmode=disable`).
+
+The driver needs `libpq` at run time, but not to build. On the first connect the bridge loads `libpq.dll` (Windows), `libpq.so.5` (Linux) or `libpq.5.dylib` (macOS) from the system search path; on Windows it also looks in `%ProgramFiles%\PostgreSQL\<version>\bin` and `%ProgramFiles%\PostgreSQL\bin`. The environment variable `CRESSQL_POSTGRES_LIBRARY` names a specific file. If `libpq` is missing, `open` throws a `SqlException`. Programs that only use another driver need nothing from PostgreSQL.
 
 ```cres
 using creslib.sql.SqlConnectOptions;
@@ -101,22 +103,15 @@ dependencies:
     allowNative: true
 ```
 
-## Building the native bridges
+## The native bridges
 
-The drivers call the C bridges `native/cressql_sqlite.c` and `native/cressql_mysql.c` through `extern("cressql_sqlite")` and `extern("cressql_mysql")`. `cres.yaml` lists both under `nativeLibraries` with their sources; the Cres compiler builds them along when it builds or runs a program that uses the library (crescc from M35 on). There is no build step of its own; what is needed is the C compiler that `crescc build` needs anyway (MSVC on Windows, `cc` elsewhere).
-The SQLite driver calls the C bridge `native/cressql_sqlite.c` through `extern("cressql_sqlite")`, the PostgreSQL driver calls `native/cressql_postgres.c` through `extern("cressql_postgres")`. Build them once before compiling a program that uses the library; the results land in `native/build/`, which `cres.yaml` names as `nativePaths`.
+The drivers call the C bridges `native/cressql_sqlite.c`, `native/cressql_mysql.c` and `native/cressql_postgres.c` through `extern("cressql_sqlite")`, `extern("cressql_mysql")` and `extern("cressql_postgres")`. `cres.yaml` lists them under `nativeLibraries` with their sources; the Cres compiler builds them along when it builds or runs a program that uses the library (crescc from M35 on). There is no build step of its own; what is needed is the C compiler that `crescc build` needs anyway (MSVC on Windows, `cc` elsewhere).
 
-SQLite itself comes from the system: `winsqlite3.dll` on Windows 10 and later (header and import library from the Windows SDK), `libsqlite3.so.0` on Linux, `libsqlite3` on macOS. The MySQL bridge needs no MySQL headers or libraries to build; it loads `libmariadb` or `libmysql` only when connecting.
-- Windows (MSVC, x64): `native\build.cmd` creates `cressql_sqlite.dll` and `cressql_postgres.dll`. Without `cl` on the path it loads the Visual Studio environment through `vswhere`.
-- Linux and macOS: `native/build.sh` creates `libcressql_sqlite.so`/`.dylib` and `libcressql_postgres.so`/`.dylib` (compiler `$CC`, otherwise `cc`).
-
-For SQLite, if the amalgamation is in `native/sqlite/` (`sqlite3.c`, `sqlite3.h`), it is compiled in. Otherwise the bridge links against the system SQLite: `winsqlite3.dll` on Windows 10 and later (header and import library from the Windows SDK), `libsqlite3` on Linux and macOS.
-
-For PostgreSQL the build needs the libpq headers and library. `pg_config` must be in `PATH`, or `PG_CONFIG` must point to it; `native\build.cmd` also looks under `%ProgramFiles%\PostgreSQL`. The scripts pass `pg_config --includedir` and `--libdir` to the C compiler and link `libpq`. On Windows the build also copies `libpq.dll` together with `libssl`, `libcrypto`, `libintl` and `libiconv` into `native/build`, so the bridge can be loaded without PostgreSQL's `bin` directory on `PATH`.
+SQLite itself comes from the system: `winsqlite3.dll` on Windows 10 and later (header and import library from the Windows SDK), `libsqlite3.so.0` on Linux, `libsqlite3` on macOS. The MySQL and PostgreSQL bridges need no headers or libraries of the database to build; they load `libmariadb` or `libmysql` and `libpq` only when connecting.
 
 ## Tests
 
-The tests in `tests/conformance/sql/runtime/` use SQLite and need no server. The PostgreSQL test lives in `tests/postgres/conformance/sql/runtime/` and expects a server at `localhost:5432` with user `admin` and password `cres` (database `postgres`). Run them from this folder:
+The tests in `tests/conformance/sql/runtime/` need no server. The PostgreSQL test lives in `tests/postgres/conformance/sql/runtime/` and expects a server at `localhost:5432` with user `admin` and password `cres` (database `postgres`). Run them from this folder:
 
 ```sh
 crescc test tests
@@ -125,7 +120,7 @@ crescc test tests/postgres
 
 On Windows `crescc` needs `cl`: run the command from a developer command prompt (`vcvars64.bat`).
 
-These tests check the MySQL driver without a server only. `integration/mysql` checks it against a running server (MySQL or MariaDB); the connection comes from `CRESSQL_MYSQL_HOST`, `CRESSQL_MYSQL_PORT`, `CRESSQL_MYSQL_USER`, `CRESSQL_MYSQL_PASSWORD` and `CRESSQL_MYSQL_DATABASE` (default `cressql_test`, must exist):
+These tests check the MySQL and PostgreSQL drivers without a server only. `integration/mysql` checks it against a running server (MySQL or MariaDB); the connection comes from `CRESSQL_MYSQL_HOST`, `CRESSQL_MYSQL_PORT`, `CRESSQL_MYSQL_USER`, `CRESSQL_MYSQL_PASSWORD` and `CRESSQL_MYSQL_DATABASE` (default `cressql_test`, must exist):
 
 ```sh
 crescc run integration/mysql

@@ -13,9 +13,18 @@
  *     PQexecParams call;
  *   - BLOB columns (bytea) are copied into a buffer supplied by Cres.
  *
- * Build: native/build.sh (Linux, macOS) or native\build.cmd (Windows). Both use
- * pg_config to find the libpq headers and library. On Windows the build script also
- * copies libpq.dll and its runtime dependencies next to the bridge.
+ * Cres loads all extern libraries before main (chapter 15, R-15.12). The bridge therefore
+ * does not link against libpq but loads it on the first connect, so programs that only use
+ * another driver need no PostgreSQL installation:
+ *
+ *   - Windows: libpq.dll (search path, then %ProgramFiles%\PostgreSQL)
+ *   - Linux:   libpq.so.5
+ *   - macOS:   libpq.5.dylib
+ *
+ * The environment variable CRESSQL_POSTGRES_LIBRARY names a specific file.
+ *
+ * Build: the Cres compiler builds this file along (nativeLibraries in cres.yaml); neither
+ * headers nor libraries of PostgreSQL are needed.
  */
 #include <ctype.h>
 #include <stdbool.h>
@@ -25,13 +34,191 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <libpq-fe.h>
-
 #if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #define CSQ_API __declspec(dllexport)
 #else
+#include <dlfcn.h>
 #define CSQ_API __attribute__((visibility("default")))
 #endif
+
+/* ---------------------------------------------------------------- libpq interface */
+
+/* The part of libpq-fe.h used here. These types and numbers belong to the stable ABI of
+ * libpq 5 (libpq.so.5 since PostgreSQL 8.2). */
+typedef struct pg_conn PGconn;
+typedef struct pg_result PGresult;
+typedef unsigned int Oid;
+typedef int ExecStatusType;
+typedef void (*PQnoticeProcessor)(void *arg, const char *message);
+
+#define CONNECTION_OK 0
+#define PGRES_EMPTY_QUERY 0
+#define PGRES_COMMAND_OK 1
+#define PGRES_TUPLES_OK 2
+#define PQTRANS_IDLE 0
+#define PQERRORS_DEFAULT 1
+#define PG_DIAG_SQLSTATE 'C'
+
+/* functions of the client library: return type, name, parameters */
+#define CSQ_PG_FUNCS(X)                                                                  \
+    X(PGconn *, PQconnectdb, (const char *))                                             \
+    X(void, PQfinish, (PGconn *))                                                        \
+    X(int, PQstatus, (const PGconn *))                                                   \
+    X(char *, PQerrorMessage, (const PGconn *))                                          \
+    X(int, PQsetErrorVerbosity, (PGconn *, int))                                         \
+    X(PQnoticeProcessor, PQsetNoticeProcessor, (PGconn *, PQnoticeProcessor, void *))    \
+    X(int, PQsetClientEncoding, (PGconn *, const char *))                                \
+    X(const char *, PQparameterStatus, (const PGconn *, const char *))                   \
+    X(int, PQserverVersion, (const PGconn *))                                            \
+    X(int, PQtransactionStatus, (const PGconn *))                                        \
+    X(PGresult *, PQexec, (PGconn *, const char *))                                      \
+    X(PGresult *, PQprepare, (PGconn *, const char *, const char *, int, const Oid *))   \
+    X(PGresult *, PQexecPrepared, (PGconn *, const char *, int, const char *const *,     \
+                                   const int *, const int *, int))                       \
+    X(ExecStatusType, PQresultStatus, (const PGresult *))                                \
+    X(char *, PQresultErrorMessage, (const PGresult *))                                  \
+    X(char *, PQresultErrorField, (const PGresult *, int))                               \
+    X(void, PQclear, (PGresult *))                                                       \
+    X(int, PQntuples, (const PGresult *))                                                \
+    X(int, PQnfields, (const PGresult *))                                                \
+    X(char *, PQfname, (const PGresult *, int))                                          \
+    X(Oid, PQftype, (const PGresult *, int))                                             \
+    X(char *, PQcmdStatus, (PGresult *))                                                 \
+    X(char *, PQcmdTuples, (PGresult *))                                                 \
+    X(char *, PQgetvalue, (const PGresult *, int, int))                                  \
+    X(int, PQgetlength, (const PGresult *, int, int))                                    \
+    X(int, PQgetisnull, (const PGresult *, int, int))
+
+/* pointers with the names of the functions, so that the calls below read as usual */
+#define CSQ_DECLARE(ret, name, params) static ret(*name) params;
+CSQ_PG_FUNCS(CSQ_DECLARE)
+#undef CSQ_DECLARE
+
+/* ---------------------------------------------------------------- loading libpq */
+
+static bool csq_loaded = false;
+static char csq_load_message[1536] = "";
+
+#if defined(_WIN32)
+typedef HMODULE csq_lib_t;
+static csq_lib_t csq_lib_open(const char *name) {
+    wchar_t wide[1024];
+    if (MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, 1024) == 0) {
+        return NULL;
+    }
+    /* With a full path, libssl and the other DLLs libpq needs are found next to it. */
+    bool full = wide[0] != L'\0' && (wide[1] == L':' || (wide[0] == L'\\' && wide[1] == L'\\'));
+    return LoadLibraryExW(wide, NULL, full ? LOAD_WITH_ALTERED_SEARCH_PATH : 0);
+}
+static void *csq_lib_symbol(csq_lib_t lib, const char *name) {
+    return (void *)GetProcAddress(lib, name);
+}
+static void csq_lib_close(csq_lib_t lib) { FreeLibrary(lib); }
+static const char *const csq_candidates[] = {"libpq.dll", NULL};
+#else
+typedef void *csq_lib_t;
+static csq_lib_t csq_lib_open(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL); }
+static void *csq_lib_symbol(csq_lib_t lib, const char *name) { return dlsym(lib, name); }
+static void csq_lib_close(csq_lib_t lib) { dlclose(lib); }
+#if defined(__APPLE__)
+static const char *const csq_candidates[] = {
+    "libpq.5.dylib", "libpq.dylib", "/opt/homebrew/opt/libpq/lib/libpq.5.dylib",
+    "/usr/local/opt/libpq/lib/libpq.5.dylib",
+    "/Applications/Postgres.app/Contents/Versions/latest/lib/libpq.5.dylib", NULL};
+#else
+static const char *const csq_candidates[] = {"libpq.so.5", "libpq.so", NULL};
+#endif
+#endif
+
+/* resolves all symbols; NULL on success, otherwise the name of the missing one */
+static const char *csq_resolve(csq_lib_t lib) {
+#define CSQ_RESOLVE(ret, name, params)                                                   \
+    name = (ret(*) params)csq_lib_symbol(lib, #name);                                    \
+    if (name == NULL) {                                                                  \
+        return #name;                                                                    \
+    }
+    CSQ_PG_FUNCS(CSQ_RESOLVE)
+#undef CSQ_RESOLVE
+    return NULL;
+}
+
+static bool csq_try_library(const char *name, char *tried, size_t tried_size) {
+    csq_lib_t lib = csq_lib_open(name);
+    size_t used = strlen(tried);
+    if (lib == NULL) {
+        snprintf(tried + used, tried_size - used, "%s%s", used > 0 ? ", " : "", name);
+        return false;
+    }
+    const char *missing = csq_resolve(lib);
+    if (missing != NULL) {
+        snprintf(tried + used, tried_size - used, "%s%s (no %s)", used > 0 ? ", " : "", name,
+                 missing);
+        csq_lib_close(lib);
+        return false;
+    }
+    return true;
+}
+
+#if defined(_WIN32)
+/* The PostgreSQL installer does not extend PATH: look in its default folders,
+ * %ProgramFiles%\PostgreSQL\<version>\bin (newest first) and %ProgramFiles%\PostgreSQL\bin. */
+static bool csq_try_installed(char *tried, size_t tried_size) {
+    wchar_t wide[512];
+    char base[1024];
+    char path[1200];
+    DWORD n = GetEnvironmentVariableW(L"ProgramFiles", wide, 512);
+    if (n == 0 || n >= 512 ||
+        WideCharToMultiByte(CP_UTF8, 0, wide, -1, base, sizeof base, NULL, NULL) == 0) {
+        return false;
+    }
+    for (int version = 40; version >= 9; version--) {
+        if (version > 9) {
+            snprintf(path, sizeof path, "%s\\PostgreSQL\\%d\\bin\\libpq.dll", base, version);
+        } else {
+            snprintf(path, sizeof path, "%s\\PostgreSQL\\bin\\libpq.dll", base);
+        }
+        if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, 512) != 0 &&
+            GetFileAttributesW(wide) != INVALID_FILE_ATTRIBUTES &&
+            csq_try_library(path, tried, tried_size)) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
+/* Loads libpq once; a failed attempt is repeated on the next connect. */
+static bool csq_load(void) {
+    if (csq_loaded) {
+        return true;
+    }
+    char tried[1024] = "";
+    const char *env = getenv("CRESSQL_POSTGRES_LIBRARY");
+    bool ok = false;
+    if (env != NULL && env[0] != '\0') {
+        ok = csq_try_library(env, tried, sizeof tried);
+    } else {
+        for (size_t i = 0; csq_candidates[i] != NULL && !ok; i++) {
+            ok = csq_try_library(csq_candidates[i], tried, sizeof tried);
+        }
+#if defined(_WIN32)
+        if (!ok) {
+            ok = csq_try_installed(tried, sizeof tried);
+        }
+#endif
+    }
+    if (!ok) {
+        snprintf(csq_load_message, sizeof csq_load_message,
+                 "PostgreSQL client library not found (tried %s); install libpq or name it "
+                 "with CRESSQL_POSTGRES_LIBRARY",
+                 tried);
+        return false;
+    }
+    csq_loaded = true;
+    return true;
+}
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -127,6 +314,10 @@ CSQ_API void *csq_pg_open(const char *conninfo) {
     CsqPgConn *c = (CsqPgConn *)calloc(1, sizeof(CsqPgConn));
     if (c == NULL) {
         return NULL;
+    }
+    if (!csq_load()) {
+        csq_pg_set_error(c, NULL, csq_load_message);
+        return c;
     }
     c->conn = PQconnectdb(conninfo != NULL ? conninfo : "");
     if (c->conn == NULL) {

@@ -1,0 +1,40 @@
+using creslib.sql.SqlConnectOptions;
+using creslib.sql.SqlDatabase;
+using creslib.sql.SqlErrorType;
+using creslib.sql.SqlException;
+using creslib.sql.postgres.PostgresDriver;
+
+class Try {
+public:
+    static string flag(bool b) { return b ? "true" : "false"; }
+
+    // Auf Port 1 lauscht niemand. Ohne libpq scheitert schon das Laden, mit libpq die Verbindung.
+    static string open(string driver) {
+        SqlConnectOptions o = new SqlConnectOptions("test");
+        o.hostName = "127.0.0.1";
+        o.port = 1;
+        o.connectOptions = "connect_timeout=5";
+        try {
+            SqlDatabase db = SqlDatabase::open(driver, o);
+            return "opened";
+        } catch (SqlException e) {
+            string type = e.type == SqlErrorType::Connection ? "Connection" : "other";
+            return type + " " + flag(e.databaseText != "");
+        }
+    }
+}
+
+i32 main(string[] args) {
+    string[] names = ["postgres", "postgresql", "psql", "QPSQL", "oracle"];
+    string[] known = [];
+    for (string n : names) {
+        known.push(Try::flag(SqlDatabase::isDriverAvailable(n)));
+    }
+    print("available: " + string::join(" ", known));
+    print("no server: " + Try::open("postgresql"));
+    print("again: " + Try::open("QPSQL"));
+
+    PostgresDriver d = new PostgresDriver();
+    print("escaped: " + d.escapeIdentifier("a\"b") + " " + d.escapeIdentifier("\"x\""));
+    return 0;
+}

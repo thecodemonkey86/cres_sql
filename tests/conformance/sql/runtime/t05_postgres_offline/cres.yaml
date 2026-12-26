@@ -1,0 +1,12 @@
+# Test creslib.sql – PostgreSQL-Treiber ohne Server: Namen und gescheiterte Verbindung, mit und ohne libpq.
+# Erwartet: Ausgabe "available: true true true true false\nno server: Connection true\nagain: Connection true\nescaped: \"a\"\"b\" \"x\""; Exit-Code 0
+name: app
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+dependencies:
+  - name: creslib.sql
+    path: ../../../../..
+    allowNative: true
